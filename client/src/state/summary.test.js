@@ -36,11 +36,10 @@ test('mezcla de estados: titular con activos y errores', () => {
     ['pm-main', agent('pm', 'error', 'planificando')],
   ]);
   const s = summarize(agents, [], NOW);
-  assert.equal(
-    s.headline,
-    '3 agentes activos: 2 trabajando, 1 revisando · 1 con error',
-  );
-  assert.equal(s.counts.total, 5);
+  // El titular y los totales cuentan solo agentes de trabajo (no-pm).
+  assert.equal(s.headline, '3 agentes activos: 2 trabajando, 1 revisando');
+  assert.equal(s.counts.total, 4);
+  assert.equal(s.counts.error, 0);
   assert.deepEqual(
     s.departments.map((d) => [d.dept, d.label, d.text]),
     [

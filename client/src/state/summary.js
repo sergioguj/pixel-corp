@@ -1,7 +1,7 @@
 // Resumen determinista del estado de la oficina (sin LLM, sin DOM ni React).
 
 const DEPT_ORDER = ['pm', 'engineering', 'qa', 'docs'];
-const DEPT_LABEL = {
+export const DEPT_LABEL = {
   pm: 'PM', engineering: 'Ingeniería', qa: 'QA', docs: 'Documentación',
 };
 const MAX_HIGHLIGHTS = 4;
@@ -15,9 +15,15 @@ export function relativeTime(timestamp, now) {
   return `hace ${Math.floor(min / 60)} h`;
 }
 
-function countStatuses(agents) {
-  const counts = { idle: 0, working: 0, reviewing: 0, done: 0, error: 0, total: agents.size };
+/**
+ * Cuenta agentes de trabajo por estado (y total). Excluye 'pm' (orquestador, nunca emite done),
+ * así que el total de la jornada y los KPIs solo cuentan agentes no-pm.
+ */
+export function countStatuses(agents) {
+  const counts = { idle: 0, working: 0, reviewing: 0, done: 0, error: 0, total: 0 };
   for (const agent of agents.values()) {
+    if (agent.department === 'pm') continue;
+    counts.total++;
     if (agent.status in counts) counts[agent.status]++;
   }
   return counts;

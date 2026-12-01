@@ -39,6 +39,20 @@ export function seatPosition(dept, index) {
  * así que la asignación es estable entre frames. Los que no caben se cuentan en `overflow`.
  * @returns {{ seated: Array<{agentId, agent, index}>, overflow: Record<string, number> }}
  */
+let seatMemo = { agents: null, result: null };
+
+/**
+ * Igual que assignSeats, pero memoizado por identidad del Map: el store crea un Map nuevo en
+ * cada cambio, así que mientras el Map sea el mismo el resultado se reutiliza sin asignar.
+ * El resultado es de solo lectura para los llamadores.
+ */
+export function assignSeatsMemo(agents) {
+  if (seatMemo.agents !== agents) {
+    seatMemo = { agents, result: assignSeats(agents) };
+  }
+  return seatMemo.result;
+}
+
 export function assignSeats(agents) {
   const used = Object.fromEntries(DEPARTMENTS.map((d) => [d, 0]));
   const overflow = Object.fromEntries(DEPARTMENTS.map((d) => [d, 0]));

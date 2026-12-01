@@ -10,6 +10,16 @@ export const BUBBLE = {
 };
 const ELLIPSIS = '..';
 
+// Animación de aparición (pop-in): el bocadillo crece en 3 pasos de ~3 frames.
+export const POP_MS = 90;
+
+/** Fracción de tamaño del bocadillo a `ageMs` del pop-in (1 cuando ya ha terminado). */
+export function popScale(ageMs) {
+  if (ageMs < 0 || ageMs >= POP_MS) return 1;
+  if (ageMs < POP_MS / 2) return 0.4;
+  return 0.7;
+}
+
 /**
  * Tamaño de cada píxel de fuente del bocadillo, en píxeles de pantalla.
  * Es ~2/3 de la escala lógica (mínimo 1), así el texto es más pequeño que la rejilla

@@ -124,7 +124,7 @@ const FONT = {
 export const FONT_W = 3;
 export const FONT_H = 5;
 
-const makeCanvas = (w, h) => {
+export const makeCanvas = (w, h) => {
   if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(w, h);
   const c = document.createElement('canvas');
   c.width = w;
@@ -133,15 +133,25 @@ const makeCanvas = (w, h) => {
 };
 
 const cache = new Map();
+const TEXT_CACHE_MAX = 300;
+const textCache = new Map();
+
+/** Clave de una variante de sprite: nombre + overrides ordenados (sin JSON.stringify). */
+export function spriteKey(name, overrides = {}) {
+  let key = name;
+  for (const ch of Object.keys(overrides).sort()) key += `|${ch}=${overrides[ch]}`;
+  return key;
+}
 
 /**
- * Rasteriza una matriz de caracteres. `overrides` sustituye colores por clave
- * (p. ej. { b: '#b13e53' } para la camisa del departamento).
+ * Handle precalculado de un sprite: la clave se calcula una vez, al crearlo, y no en cada frame.
+ * Úsalo en el bucle de render con `spriteCanvas(handle)`.
  */
-export function raster(name, rows, overrides = {}) {
-  const key = `${name}|${JSON.stringify(overrides)}`;
-  const hit = cache.get(key);
-  if (hit) return hit;
+export function handle(name, rows, overrides = {}) {
+  return { key: spriteKey(name, overrides), rows, overrides };
+}
+
+function rasterize(rows, overrides) {
   const h = rows.length;
   const w = rows[0].length;
   const canvas = makeCanvas(w, h);
@@ -154,7 +164,40 @@ export function raster(name, rows, overrides = {}) {
       ctx.fillRect(x, y, 1, 1);
     }
   }
-  cache.set(key, canvas);
+  return canvas;
+}
+
+/** Canvas rasterizado de un handle (cacheado). Camino caliente: sin asignaciones. */
+export function spriteCanvas(h) {
+  let canvas = cache.get(h.key);
+  if (!canvas) {
+    canvas = rasterize(h.rows, h.overrides);
+    cache.set(h.key, canvas);
+  }
+  return canvas;
+}
+
+/**
+ * Rasteriza una matriz de caracteres. `overrides` sustituye colores por clave
+ * (p. ej. { b: '#b13e53' } para la camisa del departamento).
+ */
+export function raster(name, rows, overrides = {}) {
+  return spriteCanvas(handle(name, rows, overrides));
+}
+
+/**
+ * Texto de la fuente 3×5 rasterizado a un canvas fuera de pantalla (cacheado por texto+píxel+color).
+ * `px` es el tamaño de cada píxel de fuente en las unidades de destino.
+ */
+export function textCanvas(text, px, color) {
+  const str = String(text).toUpperCase();
+  const key = `${px}|${color}|${str}`;
+  let canvas = textCache.get(key);
+  if (canvas) return canvas;
+  if (textCache.size >= TEXT_CACHE_MAX) textCache.clear();
+  canvas = makeCanvas(Math.max(1, textWidth(str) * px), FONT_H * px);
+  drawTextPx(canvas.getContext('2d'), str, 0, 0, px, color);
+  textCache.set(key, canvas);
   return canvas;
 }
 

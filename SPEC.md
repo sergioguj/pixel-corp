@@ -1,98 +1,199 @@
 # SPEC.md — Pixel Corp
 
 ## Contexto
-El repo solo contiene `CLAUDE.md` (proyecto nuevo). Hay que diseñar el sistema en 3 hitos **independientes**: cada uno se puede construir, probar y commitear sin depender de los otros. El único acoplamiento entre ellos es el **contrato de eventos** de `CLAUDE.md`:
+Pixel Corp es una oficina virtual en pixel art que muestra en tiempo real la actividad de los subagentes de Claude Code, agrupados por departamento. El sistema se compone de cinco hitos entregados. El único acoplamiento entre ellos es el **contrato de eventos** de `CLAUDE.md`:
 
 ```json
 { "agentId": "string", "department": "pm|engineering|qa|docs",
   "status": "idle|working|reviewing|done|error", "task": "string", "timestamp": 1733000000000 }
 ```
 
-Este documento es la especificación de referencia; cada hito se entrega en un commit atómico.
+El repo incluye además `sandbox/task-cli/`, una app de tareas independiente (ver el anexo). Este documento describe el estado actual del código y es la referencia viva del proyecto.
 
 ---
 
 ## Hito 1 — Servidor puente (`server/`)
 
-**Dependencias:** `express`, `ws`. Tests con `node:test` + `fetch` nativo (Node ≥ 18), sin Jest ni supertest.
+**Dependencias:** `express` ^5.3.0, `ws` ^8.23.1. Tests con `node:test` + `fetch` nativo (Node ≥ 18), sin Jest ni supertest.
 
 **Archivos**
-- `server/package.json`: `"type": "module"`, scripts `start` (`node src/index.js`) y `test` (`node --test`).
-- `server/src/contract.js`: `validateEvent(obj)` → `{ ok, errors[] }`. Comprueba tipos, los enums y que `timestamp` sea un número finito. Si falta `timestamp`, el servidor lo rellena con `Date.now()`.
-- `server/src/app.js`: `createServer({ port })` → `{ httpServer, wss, close() }`. Es una fábrica para poder usar el puerto `0` en los tests.
-  - `POST /event` (JSON, límite 16kb): valida, responde `202 { ok: true }` y hace broadcast a todos los clientes WS abiertos. Si no es válido: `400 { ok:false, errors }`.
+- `server/package.json`: `"type": "module"`, scripts `start` (`node src/index.js`) y `test` (`node --test test/`).
+- `server/src/contract.js`: `validateEvent(obj)` → `{ ok: false, errors[] }` o `{ ok: true, event }`. Comprueba `agentId` (string no vacío), los enums `DEPARTMENTS` y `STATUSES`, `task` (string) y que `timestamp` sea finito. Si falta, usa `Date.now()`.
+- `server/src/app.js`: `createServer({ port = 3001, agentTtlMs, agentStaleMs })` → `Promise<{ app, httpServer, wss, port, close() }>`. Con `port: 0` obtiene un puerto libre (tests). Exporta `DEFAULT_AGENT_TTL_MS` (10 min) y `DEFAULT_AGENT_STALE_MS` (30 min).
+  - `POST /event` (JSON, límite 16 kb): valida; responde `202 { ok: true }` y hace broadcast del evento a los clientes WS abiertos. Si no es válido, `400 { ok: false, errors }`. JSON malformado o cuerpo demasiado grande devuelven error en JSON con su código (400/413).
   - `GET /health` → `{ ok: true, clients: n }`.
-  - WS en el mismo servidor HTTP (ruta `/ws`). Al conectar envía `{ type: "snapshot", agents: [...] }` con el último estado de cada `agentId` (un `Map` en memoria). Los eventos se envían en crudo, tal como dicta el contrato.
-  - CORS mínimo a mano (sin la dependencia `cors`) para que el cliente Vite pueda hacer POST si hiciera falta.
-- `server/src/index.js`: arranca en `PORT ?? 3001`.
-- `server/test/event-flow.test.js`:
-  1. Levanta el servidor en el puerto 0 y conecta un cliente `ws`.
-  2. Recibe el `snapshot` inicial (vacío).
-  3. Hace `POST /event` con un evento válido → 202, y el cliente WS recibe exactamente ese evento.
-  4. Hace `POST` de un evento inválido (`department: "hr"`) → 400 y **no** llega nada por WS (espera corta).
-  5. Un segundo cliente que conecta después recibe un snapshot que contiene el agente.
-  6. Al final, `close()` lo cierra todo y el test no deja handles abiertos.
+  - WS en la ruta `/ws`. Al conectar envía `{ type: "snapshot", agents: [...] }` con el último evento de cada `agentId` (Map en memoria). Después, los eventos se envían en crudo.
+  - CORS a mano (`Access-Control-Allow-Origin: *`, métodos `GET, POST, OPTIONS`), sin dependencia `cors`.
+- `server/src/index.js`: escucha en `PORT` (por defecto 3001). Las variables `AGENT_TTL_MS` y `AGENT_STALE_MS` sustituyen los valores por defecto de la poda. Cierra el servidor con SIGINT/SIGTERM.
+- `server/test/event-flow.test.js`: snapshot vacío inicial; `POST` válido → 202 y broadcast exacto; `timestamp` ausente → rellenado; evento inválido → 400 sin broadcast; JSON malformado → 400; un cliente nuevo recibe el snapshot con los agentes; `GET /health`; dos tests de poda.
 
-**Commit:** `feat(server): telemetry bridge with POST /event -> WebSocket broadcast`
+**Poda** (`pruneAgents`): se ejecuta cada 60 s (timer `unref`) y al conectar un cliente WS. Nunca elimina `pm`. Mide con `receivedAt` (hora de recepción en el servidor, no el `timestamp` del evento):
+- `done` / `idle`: se eliminan tras `min(agentTtlMs, agentStaleMs)` sin eventos (10 min por defecto).
+- Cualquier otro estado (`working`, `reviewing`, `error`): se eliminan tras `agentStaleMs` (30 min por defecto). Es la red de seguridad frente a fantasmas, por ejemplo tras un Ctrl+C sin `SubagentStop`.
 
 ---
 
-## Hito 2 — Oficina pixel art (`client/`)
+## Hito 2 — Cliente: oficina pixel art (`client/`)
 
-**Dependencias:** solo la plantilla `react` de Vite (React + Vite). Sin librerías de sprites ni de estado: Canvas 2D nativo.
+**Dependencias:** `react` ^19.3.1 y `react-dom`; dev: `vite` ^8.4.0 y `@vitejs/plugin-react`. Sin librerías de sprites ni de estado: Canvas 2D nativo y reducers puros.
 
-**Arquitectura**
-- `client/src/contract.js`: copia del validador (un archivo pequeño; se duplica a propósito para que los hitos sigan siendo independientes, sin crear un paquete compartido).
-- `client/src/state/agentsStore.js`: reducer puro `applyEvent(state, event)` → `Map<agentId, {department, status, task, ts}>`. Lo usan tanto el WS como el mock.
-- `client/src/sources/wsSource.js`: conecta a `ws://localhost:3001/ws`, procesa `snapshot` y eventos, y reconecta con backoff. Si no hay servidor, la UI muestra «offline» y sigue funcionando.
-- `client/src/sources/mockSource.js`: `simulateDay({ speed })` es un guion temporizado de una jornada (~30 s) que emite eventos con el contrato real:
-  PM `working` (planifica) → 2 devs `working` → QA `reviewing` → un dev `error` y luego `working` (reintento) → Docs `working` → todos `done` → PM `idle`. Devuelve `cancel()`.
-- `client/src/canvas/`
-  - `palette.js`: paleta fija de unos 16 colores.
-  - `sprites.js`: sprites definidos como matrices de caracteres (por ejemplo, 16×16), rasterizados una vez a `OffscreenCanvas`. Incluye personaje (2 frames tecleando y 1 sentado), escritorio con monitor, planta, iconos de estado (`!` rojo, ✓ verde, lupa, `zzz`). Sin archivos de imagen.
-  - `office.js`: layout lógico de 320×180 px, escalado ×N entero con `image-rendering: pixelated`. Son **4 zonas en cuadrícula 2×2** (PM, Ingeniería, QA, Docs), cada una con un suelo de color distinto, un rótulo y de 3 a 4 puestos. Cada `agentId` nuevo ocupa el siguiente puesto libre de su departamento.
-  - `renderer.js`: bucle `requestAnimationFrame`. La animación depende del `status`: idle (sentado + `zzz`), working (alterna los frames de teclear y enciende el monitor), reviewing (lupa), done (✓ durante unos segundos), error (`!` parpadeando).
-- `client/src/App.jsx`: canvas + barra con el botón **«Simular jornada»**, un indicador WS online/offline y un panel lateral con la lista de agentes (id, estado, tarea). En el canvas, el tooltip con la tarea es opcional.
+**Scripts** (`client/package.json`): `dev` (`vite`), `build` (`vite build`), `preview`, `test` (`node --test src/`).
 
-**Commit:** `feat(client): pixel-art office with 4 zones and mock day simulation`
+**Archivos**
+- `client/src/contract.js`: copia del validador del servidor (duplicada a propósito, para que los hitos sigan siendo independientes).
+- `client/src/sources/wsSource.js`: `connectWs({ url, onEvent, onSnapshot, onStatus })` → `close()`. Conecta a `ws://localhost:3001/ws` (`DEFAULT_WS_URL`, fija en código), distingue `snapshot` de eventos y reconecta con backoff: 500 ms, duplicando hasta 10 s.
+- `client/src/sources/mockSource.js`: `simulateDay({ speed, onEvent, onEnd })` → `cancel()`. Guion de 30 s (`DAY_DURATION_S`): PM `working` → dos devs `working` → QA `reviewing` → `dev-alpha` `error` y reintento → Docs → todos `done` → PM `idle`.
+- `client/src/state/agentsStore.js`: reducers puros sobre `Map<agentId, { department, status, task, ts, since, lastSeen }>`:
+  - `applyEvent(state, event, now)`: ignora eventos inválidos.
+  - `applyEvents(state, events, now)`: fusiona (la usa el snapshot mientras hay simulación).
+  - `applySnapshot(prev, events, now)`: sustituye el estado; conserva `since` si el estado no cambia.
+  - `pruneStale(state, now, ttlMs, ghostMs)`: poda en el cliente (nunca `pm`).
+- `client/src/agentId.js`: ver Hito 5.
+- `client/src/canvas/`:
+  - `palette.js`: 16 colores fijos y `DEPARTMENT_THEME` (suelo, rótulo y camisa por departamento).
+  - `sprites.js`: personaje, escritorio, monitor, planta e iconos (`zzz`, check, `!`) como matrices de caracteres, rasterizados una vez y cacheados. Incluye la fuente 3×5. Sin archivos de imagen.
+  - `office.js`: layout lógico de 320×180 en 4 zonas en cuadrícula 2×2 (PM | Ingeniería / QA | Docs), con 4 puestos por zona (`SEATS_PER_ZONE`). Los puestos se asignan en orden de llegada. Los agentes que no caben se cuentan como `overflow` y se muestran como «+N» en la zona.
+  - `renderer.js`: `startRenderer(canvas, getAgents, getScale, getSelected)` → `stop()`, con bucle `requestAnimationFrame`. Animación según estado: `idle` (sentado, `zzz` y cabeza que se mueve), `working` (teclea y enciende el monitor), `reviewing` (monitor encendido y bocadillo con la tarea), `done` (check durante 4 s, salto y confeti), `error` (`!` parpadeante, chispas y humo).
+- `client/src/App.jsx`: estado React (agentes, log de 200 eventos, WS online/offline, escala, selección, toasts), escalado entero con `ResizeObserver` (descuenta `--bezel-chrome`), botón «Simular jornada» / «Detener simulación» y la composición de componentes del Hito 5.
 
 ---
 
 ## Hito 3 — Subagentes y Hooks (`.claude/`)
 
-**Subagentes** (`.claude/agents/*.md`, con frontmatter `name`, `description`, `tools`, `model`):
+**Subagentes** (`.claude/agents/*.md`, frontmatter `name`, `description`, `tools`, `model`):
 
 | Archivo | Departamento | Modelo | Herramientas |
 |---|---|---|---|
-| `dev-agent.md` | engineering | `sonnet` | Read, Edit, Write, Bash, Grep, Glob |
-| `qa-agent.md` | qa | `haiku` | Read, Bash, Grep, Glob (ejecuta tests, no edita) |
-| `docs-agent.md` | docs | `haiku` | Read, Edit, Write, Grep, Glob |
+| `dev-alpha.md` | engineering (backend, `server/`) | `sonnet` | Read, Write, Edit, Bash, Glob, Grep |
+| `dev-beta.md` | engineering (frontend y utilidades, `client/`) | `haiku` | Read, Write, Edit, Bash, Glob, Grep |
+| `qa-1.md` | qa (revisa y ejecuta, no edita) | `haiku` | Read, Bash, Glob, Grep |
+| `docs-1.md` | docs | `haiku` | Read, Write, Edit, Glob |
 
-Los prompts **no** mencionan telemetría ni HTTP (regla de `CLAUDE.md`). El departamento `pm` es el propio agente orquestador principal.
+`pm-main` es el orquestador principal y no tiene fichero en `.claude/agents/`. Los prompts no mencionan telemetría ni HTTP.
 
-**Hooks** (`.claude/settings.json`). Todos llaman a un único script Node multiplataforma: `node .claude/hooks/emit.js <evento>`.
-- `.claude/hooks/emit.js`: lee el JSON del hook por stdin, lo traduce al contrato y hace `POST http://localhost:3001/event` con un timeout de unos 500 ms. **Siempre termina con `exit 0`** y sin salida, para no bloquear ni ensuciar la sesión si el servidor está apagado. Sin dependencias.
-- Mapeo:
+**Hooks** (`.claude/settings.json`). Los cinco hooks ejecutan `node "$CLAUDE_PROJECT_DIR/.claude/hooks/telemetry.js"` con `timeout: 5`. No hay hook `PostToolUse`.
 
 | Hook | Matcher | Evento emitido |
 |---|---|---|
-| `UserPromptSubmit` | — | `pm` / `working` / el prompt truncado |
-| `PreToolUse` | `Task\|Agent` | departamento según `subagent_type` / `working` (para qa: `reviewing`) / `description` |
-| `PostToolUse` | `Task\|Agent` | mismo agente / `done` |
-| `SubagentStop` | — | respaldo: `done` si no llegó el PostToolUse |
-| `Stop` | — | `pm` / `idle` |
+| `UserPromptSubmit` | — | `pm-main` / `pm` / `working` / prompt truncado a 120 caracteres (o «Planificando» si está vacío) |
+| `SubagentStart` | — | `<agentId>` / departamento / `working` / «Iniciando tarea» (solo tipos conocidos) |
+| `PreToolUse` | `*` | Solo dentro de subagentes conocidos: `working` (`reviewing` en qa) / `"<herramienta>: <detalle>"` |
+| `SubagentStop` | — | `<agentId>` / `done` / «Tarea completada» (solo tipos conocidos) |
+| `Stop` | — | `pm-main` / `pm` / `idle` / «Esperando instrucciones» |
 
-- `agentId`: `${subagent_type}-${tool_use_id corto}`, para que dos devs en paralelo se vean como dos personajes. El PM usa `pm-${session_id corto}`.
-- Mapa `subagent_type → department`: `dev-agent→engineering`, `qa-agent→qa`, `docs-agent→docs`, y cualquier otro → `engineering`.
-- Al empezar este hito, confirmo con la documentación de Claude Code los nombres exactos de los campos del payload (`tool_input.subagent_type`, `tool_use_id`, si existe `SubagentStart`) y si hay un evento de fallo (`error`) disponible en esta versión.
-- `.claude/hooks/emit.test.js` (`node --test`): le pasa payloads de ejemplo por stdin contra un servidor HTTP falso y comprueba el JSON que recibe. También comprueba que con el servidor caído termina con 0 en menos de 1 s.
+El detalle de `PreToolUse` es `file_path`, `command`, `pattern`, `path` o `description` de `tool_input`, en ese orden. Si no hay ninguno, solo se muestra el nombre de la herramienta. Todo el texto se normaliza y se trunca a 120 caracteres.
 
-**Commit:** `feat(agents): department subagents and telemetry hooks`
+- `.claude/hooks/telemetry.js` (sin dependencias): lee el JSON del hook por stdin, lo traduce con `buildEvent(input, now)` y hace `POST` a `PIXEL_CORP_TELEMETRY_URL` (por defecto `http://localhost:3001/event`) con timeout de 500 ms. Siempre termina con `exit 0` y sin salida. Exporta `buildEvent` y `AGENT_DEPARTMENTS`. Si `hook_event_name` no es uno de los anteriores, no emite nada.
+- Mapa `AGENT_DEPARTMENTS`: `dev-alpha` → engineering, `dev-beta` → engineering, `qa-1` → qa, `docs-1` → docs. Cualquier otro `agent_type` (p. ej. `Explore`) no emite nada.
+- `agentId`: `<agent_type>#<últimos 4 alfanuméricos de agent_id>` (p. ej. `dev-beta#be82`). Sin `agent_id`, se usa solo `agent_type`. El PM usa `pm-main`.
+- `.claude/hooks/telemetry.test.js` (`node --test .claude/hooks/`): servidor HTTP falso y comprobación de cada hook; instancias paralelas con ids distintos; payload sin `agent_id`; agentes ajenos sin emisión; JSON inválido; servidor apagado (exit 0 en menos de 1 s); servidor que no responde (corte por timeout). Además valida cada evento con `validateEvent` del servidor.
+
+---
+
+## Hito 4 — Resumen y bocadillos
+
+**Resumen** (`client/src/state/summary.js`, `client/src/components/SummaryPanel.jsx`)
+- `summarize(agents, log, now)` → `{ headline, counts, departments, highlights }`. Función pura, sin DOM.
+- Los contadores excluyen `pm`. Titulares: «Sin agentes conectados», «Oficina en reposo» (con «· N con error(es)» si procede) o «N agentes activos: X trabajando, Y revisando».
+- Una línea por departamento con `DEPT_LABEL` (PM, Ingeniería, QA, Documentación).
+- `highlights`: errores, tareas terminadas y reintentos (un `working` tras un `error` del mismo agente). Máximo 4, los más recientes primero, con `relativeTime` («hace 5 s», «hace 3 min», «hace 2 h»).
+- `SummaryPanel` es una ventana «Resumen» con tick de 1 s (`useNow`).
+
+**Bocadillos** (`client/src/canvas/bubble.js`). Solo se muestran en `working` y `reviewing`.
+- `normalizeText`: NFD, quita diacríticos y colapsa espacios.
+- `truncateText(text, maxW = 60, scale)`: recorta en píxeles lógicos y termina en `..`.
+- `bubbleText(task, status, ...)`: usa la tarea normalizada o, si no hay tarea, el estado.
+- `layoutBubble({ text, headX, headY, canvasW = 320, scale })`: centrado sobre la cabeza, con límites horizontales en [0, canvasW] y vertical en y ≥ 0. La colita queda acotada al cuerpo.
+- `popScale(ageMs)` y `POP_MS` (90 ms): aparición en tres pasos.
+- `glyphPixel(scale)`: tamaño de píxel de fuente = `max(1, floor(scale · 2 / 3))`.
+
+**Canvas a resolución de pantalla**
+- `renderer.js` ajusta el backing store a `WIDTH·scale × HEIGHT·scale`, aplica `setTransform(scale)` y desactiva el suavizado.
+- `drawTextPx(ctx, text, x, y, px, color)` (en `sprites.js`) dibuja la fuente 3×5 con píxeles de tamaño `px`. `textCanvas(text, px, color)` la rasteriza y la cachea (300 entradas como máximo). Los bocadillos usan `glyphPixel(scale)` y se dibujan en coordenadas de pantalla enteras.
+
+---
+
+## Hito 5 — Pulido visual
+
+**Canvas** (`client/src/canvas/`)
+- `sky.js`: `makeSky(date)` → `{ hour, mode: day | dusk | night, night (0–1), hours, minutes }`. El renderer lo refresca cada 1 s.
+- `ambient.js`: ventana con cielo, sol o luna y nubes (`drawWindow`); reloj de pared en PM (`drawWallClock`); luz de alarma roja en la zona con errores (`drawAlarm`); LEDs del rack de Ingeniería (`paintRackLeds`); tinte nocturno (`drawNightTint`) y halos de pantalla (`drawGlow`).
+- `decor.js`: decoración estática por zona: pizarra (PM), rack (Ingeniería), tablero de bugs (QA) y estantería (Docs).
+- `particles.js`: `createParticles(capacity)` con typed arrays y sin asignaciones por frame. Confeti al recibir `done` poco después de la transición; chispas y humo en `error`. `MAX_PARTICLES = 240`.
+- `anchors.js`: geometría (`STATION`, `ZONE_ANCHORS`, `DECOR`).
+- Selección: clic en el canvas o en la tarjeta de la lista. Corchetes amarillos parpadeantes y una flecha sobre el bocadillo. Esc deselecciona, y la selección se limpia si el agente desaparece.
+- Pausa del bucle cuando `document.hidden`. Con `prefers-reduced-motion` se desactivan saltos y bobs, se ralentizan parpadeos y nubes, y los códigos de pantalla y los iconos de error quedan fijos.
+
+**Contrato canvas ↔ App**
+- `pickAgent(agents, x, y, scale = 1)` → `agentId | null`. Coordenadas lógicas 320×180. Son pickables el personaje, el escritorio, el monitor, la etiqueta y el bocadillo. Si hay solapamiento, gana el último dibujado.
+- `startRenderer(canvas, getAgents, getScale, getSelected)` → `stop()`. App pasa funciones que leen refs, no estado de React, para no re-renderizar en cada frame.
+
+**Identidad y etiquetas**
+- `client/src/agentId.js`: `splitAgentId(id)` → `{ type, suffix }`, partiendo por el **último** `#`. Es la regla única de parseo.
+- `client/src/canvas/label.js`: `shortLabel(agentId, maxChars = 8)` la usa (`dev-beta#be82` → `bet be82`).
+- `client/src/components/AgentName.jsx`: la usa para mostrar el tipo y el sufijo en tono tenue.
+
+**DOM** (`client/src/components/`)
+- `Header.jsx`: marca, KPIs (Activos, Completadas, Errores), reloj (`Clock`), indicador WS online/offline, botón «CRT on/off» y botón de simulación.
+- `DayProgress.jsx`: barra de jornada con hasta 20 segmentos según `done/total`. Solo cuenta agentes no-pm.
+- `Stage.jsx`: canvas dentro de un marco CRT. El overlay de scanlines no captura el puntero.
+- `AgentList.jsx` / `AgentCard.jsx`: tarjetas con avatar (iniciales), nombre, `StatusBadge`, tarea y `StateTimer` (tiempo en estado con barra de tope 5 min).
+- `AgentDetail.jsx`: departamento, estado, tarea, tiempo en estado y las últimas 5 tareas distintas del log (`recentTasks`).
+- `ActivityLog.jsx`: log con chips de filtro por departamento. Agrupa eventos consecutivos del mismo agente, resalta errores y muestra el origen (`ws` o `mock`).
+- `Toasts.jsx`: avisos de error (`role="alert"`) y «¡Sprint cerrado!» al pasar todos los agentes no-pm a `done`. Se cierran a los 5 s y se muestran como máximo 4.
+- `PanelWindow.jsx`: contenedor de ventana estilo pixel.
+- CRT: preferencia en `localStorage`, clave `pixelcorp.crt` (`'1'` / `'0'`, por defecto apagado). Lo gestiona `client/src/state/prefs.js`.
+- `client/src/state/history.js`: utilidades puras (`initials`, `formatElapsed`, `elapsedFraction`, `formatClock`, `recentTasks`, `filterLog`, `markContinuations`, `isSprintDone`, `progressSegments`).
+- App poda el store cada 30 s con `pruneStale`.
+
+---
+
+## Anexo — Sandbox `task-cli` (`sandbox/task-cli/`)
+
+App de tareas independiente, sin dependencias externas, con tres interfaces: CLI (`node cli.js`), API HTTP con SSE (`node server.js`, puerto 3002) y GUI web (`public/`).
+
+- Parser de captura en lenguaje natural en español (`public/parse.js`, compartido por Node y navegador): etiquetas, prioridad, fechas y horas que se quitan del título.
+- Modelo: array JSON en `tasks.json` (o en la ruta de `TASKS_FILE`), con escritura atómica por renombrado.
+- API: `POST /api/tasks` (con `"parse": false` guarda el título literal), `PATCH` y `DELETE /api/tasks/<id>`, y `GET /api/events` (SSE).
+- Tests: `node --test sandbox/task-cli/`.
+
+Detalle completo (sintaxis de captura, comandos, API, códigos de error y limitaciones): `sandbox/task-cli/README.md`.
+
+---
+
+## Limitaciones conocidas
+
+- **Servidor**: el estado de los agentes vive en memoria; al reiniciar se pierde.
+- **Hook**: nunca emite `error`. Los eventos `error` solo llegan desde el mock o desde un `POST` manual.
+- **Sufijo de 4 caracteres**: dos instancias del mismo tipo con los mismos últimos 4 alfanuméricos se fusionan en un único agente.
+- **Escalado**: el escalado entero se calcula en px CSS. Con un DPR no entero (125–150 %) los píxeles pueden verse desiguales.
+- **Reconexión**: al recibir un snapshot, el cliente reinicia `lastSeen` de todos los agentes, así que la poda del cliente cuenta desde ese momento.
+- **URL del WS**: fija en código (`ws://localhost:3001/ws`); el cliente no tiene variable de entorno para cambiarla.
+- **Resumen**: con solo `pm-main` activo, el titular dice «Sin agentes conectados», porque `pm` no cuenta.
+- **Canvas**: con más de 4 agentes en un departamento, los extra no tienen puesto; la zona muestra «+N».
+- **task-cli**: CLI y servidor no usan bloqueo de archivo. Dos escrituras simultáneas pueden perder un cambio.
 
 ---
 
 ## Verificación
-- **Hito 1:** `cd server && npm test` en verde.
-- **Hito 2:** `cd client && npm run build` sin errores ni warnings. Prueba manual con `npm run dev` → «Simular jornada» anima las 4 zonas.
-- **Hito 3:** `node --test .claude/hooks`. Después, de extremo a extremo: `npm start` en `server/` + `npm run dev` en `client/` + una tarea real en Claude Code que delegue en `dev-agent`. El personaje tiene que aparecer en Ingeniería.
-- Un commit atómico por hito (más el de `SPEC.md`), en una rama de feature desde `master`.
+
+Comandos actuales (desde la raíz del repo):
+
+```bash
+cd server && npm test          # node --test test/ (event-flow.test.js)
+cd server && npm start         # puente en PORT (3001 por defecto)
+cd client && npm test          # node --test src/ (tests puros)
+cd client && npm run build     # vite build
+cd client && npm run dev       # servidor de desarrollo de Vite
+cd client && npm run preview   # sirve el build
+node --test .claude/hooks/     # telemetry.test.js
+node --test sandbox/task-cli/  # parse, cli y server de task-cli
+```
+
+Prueba manual de extremo a extremo: `npm start` en `server/` + `npm run dev` en `client/`. «Simular jornada» anima las cuatro zonas. Con una tarea real en Claude Code que delegue en `dev-alpha`, el personaje aparece en Ingeniería.
+
+Para enviar un evento a mano (en PowerShell usa `curl.exe`):
+
+```bash
+curl -s -X POST http://localhost:3001/event -H "Content-Type: application/json" -d '{"agentId":"dev-alpha#test","department":"engineering","status":"working","task":"prueba"}'
+```

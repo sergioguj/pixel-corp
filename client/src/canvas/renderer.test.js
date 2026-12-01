@@ -78,3 +78,40 @@ test('el renderer no dibuja mientras document.hidden', () => {
     delete globalThis.document;
   }
 });
+
+test('temporada navideña forzada: dibuja sin errores, también con reduced-motion', () => {
+  const agents = new Map();
+  const depts = ['pm', 'engineering', 'qa', 'docs'];
+  const statuses = ['working', 'idle', 'done', 'error', 'reviewing'];
+  statuses.forEach((status, i) => {
+    agents.set(`${depts[i % 4]}-x${i}-ab${i}c`, { department: depts[i % 4], status, task: 'Navidad', since: Date.now() });
+  });
+  const run = (reduced) => {
+    const ctx = fakeCtx();
+    const canvas = { width: 0, height: 0, getContext: () => ctx };
+    if (reduced) {
+      globalThis.window = { matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) };
+    }
+    try {
+      const stop = startRenderer(canvas, () => agents, () => 2, () => 'qa-x2-ab2c', { season: 'christmas' });
+      for (let f = 0; f < 4; f++) frameCb?.(1000 + f * 250);
+      stop();
+      assert.equal(frameCb, null);
+    } finally {
+      delete globalThis.window;
+    }
+    assert.ok(ctx.calls.fillRect > 0);
+    assert.ok(ctx.calls.drawImage > 0);
+  };
+  run(false);
+  run(true);
+});
+
+test('season: null fuerza la oficina normal aunque sea diciembre', () => {
+  const ctx = fakeCtx();
+  const canvas = { width: 0, height: 0, getContext: () => ctx };
+  const stop = startRenderer(canvas, () => new Map(), () => 1, () => null, { season: null });
+  frameCb?.(1000);
+  stop();
+  assert.ok(ctx.calls.fillRect > 0);
+});

@@ -35,3 +35,10 @@ export const DECOR = {
   shelf: { x: 128, y: 14, w: 16, h: 24 },
   rack: { x: 128, y: 14, w: 14, h: 24 },
 };
+
+// Decoración navideña (relativa a la zona). Los regalos quedan al pie del árbol de PLANT_OFFSET.
+export const XMAS = {
+  giftBig: { x: 149, y: 46 },
+  giftSmall: { x: 133, y: 47 },
+  garlandStep: 5, // px entre bombillas de la guirnalda (en la fila 0 de la pared)
+};

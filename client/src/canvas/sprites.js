@@ -68,6 +68,44 @@ export const PLANT = [
   '..kkkk..',
 ];
 
+// Árbol de Navidad (8×11, misma huella que la planta). Las luces se pintan por frame encima.
+export const TREE = [
+  '...y....',
+  '..yyy...',
+  '...y....',
+  '...gg...',
+  '..gggG..',
+  '.gggGgg.',
+  'gggGgggG',
+  '.gggGggg',
+  '..kkkk..',
+  '.kooook.',
+  '..kkkk..',
+];
+
+// Regalos al pie del árbol.
+export const GIFT_A = [
+  '.y.y.',
+  'yyyyy',
+  'rryrr',
+  'rryrr',
+  'kkkkk',
+];
+export const GIFT_B = [
+  'gwwG',
+  'gwwG',
+  'gwwG',
+  'kkkk',
+];
+
+// Gorro de Papá Noel (16×3): se superpone a las filas 0–2 del personaje, donde la cabeza
+// no tiene contenido útil (la cabeza ocupa desde la fila 2 con su contorno).
+export const SANTA_HAT = [
+  '.........rrw....',
+  '......rrrrr.....',
+  '....kwwwwwwk....',
+];
+
 export const ICONS = {
   zzz: [
     'wwww....',

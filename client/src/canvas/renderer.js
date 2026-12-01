@@ -10,8 +10,11 @@ import { drawWindow, drawWallClock, drawAlarm, paintRackLeds, drawNightTint, dra
 import { createParticles } from './particles.js';
 import { makeSky } from './sky.js';
 import { shortLabel } from './label.js';
+import { currentSeason } from './season.js';
+import { paintChristmasZone, drawSnow, drawTreeLights, drawGarland, drawSantaHat } from './christmas.js';
 
 const DONE_ICON_MS = 4000;
+const SEASON_CHECK_MS = 60000; // la temporada se reevalúa como mucho una vez por minuto
 const TILE = 8;
 const BUBBLE_BOB_MS = 500;
 const BUBBLE_STATUSES = new Set(['working', 'reviewing']);
@@ -55,8 +58,11 @@ const CONFETTI_SETS = [PALETTE.r, PALETTE.y, PALETTE.g, PALETTE.c, PALETTE.o, PA
 const SPARK_SET = [PALETTE.w, PALETTE.y, PALETTE.o];
 const SMOKE_SET = [PALETTE.m, PALETTE.L, PALETTE.l];
 
-/** Fondo estático (suelos, paredes, rótulos, plantas, decoración, sombras). Se pinta una vez. */
-function buildBackground() {
+/**
+ * Fondo estático (suelos, paredes, rótulos, plantas, decoración, sombras). Se pinta una vez por
+ * temporada: con 'christmas' el árbol sustituye a la planta y se añade la decoración navideña.
+ */
+function buildBackground(season) {
   const canvas = makeCanvas(WIDTH, HEIGHT);
   const ctx = canvas.getContext('2d');
 
@@ -84,10 +90,14 @@ function buildBackground() {
 
     paintDecor(ctx, zone);
 
-    const px = zone.x + PLANT_OFFSET.x;
-    const py = zone.y + PLANT_OFFSET.y;
-    shadow(ctx, px + 1, py + 11, 6);
-    ctx.drawImage(spriteCanvas(PLANT_H), px, py);
+    if (season === 'christmas') {
+      paintChristmasZone(ctx, zone);
+    } else {
+      const px = zone.x + PLANT_OFFSET.x;
+      const py = zone.y + PLANT_OFFSET.y;
+      shadow(ctx, px + 1, py + 11, 6);
+      ctx.drawImage(spriteCanvas(PLANT_H), px, py);
+    }
   }
 
   // Tabiques entre zonas.
@@ -190,11 +200,18 @@ function paintBubble(ctx, rect, bob, scale, grow, textImg) {
  * `getScale()` la escala entera vigente (cambios se aplican en el siguiente frame);
  * `getSelected()` devuelve el agentId seleccionado o null (se resalta con corchetes y una flecha).
  * Respeta prefers-reduced-motion y pausa el bucle si document.hidden.
+ * La temporada (decoración navideña en diciembre o con ?season=christmas) se reevalúa como mucho
+ * una vez por minuto y regenera el fondo si cambia. `options.season` (opcional) la fuerza
+ * ('christmas' o null) y se usa en pruebas.
  * @returns {() => void} stop()
  */
-export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected = () => null) {
+export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected = () => null, options = {}) {
   const ctx = canvas.getContext('2d');
-  const background = buildBackground();
+  const forcedSeason = options.season;
+  const seasonFor = (date) => (forcedSeason !== undefined ? forcedSeason : currentSeason(date));
+  let season = seasonFor(new Date());
+  let seasonAt = Date.now();
+  let background = buildBackground(season);
   const particles = createParticles(MAX_PARTICLES);
   const states = new Map();
   const errorsByDept = Object.fromEntries(DEPTS.map((d) => [d, 0]));
@@ -356,6 +373,8 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
 
     shadow(ctx, x + DESK_DX + 2, y + S.SHADOW_DY, S.DESK_W - 4);
     drawCharacter(ctx, spriteCanvas(CHAR_HANDLES[frame][agent.department][st.hairIdx]), x, y + hop, hx, hy);
+    // Gorro navideño: sigue la cabeza (mismo desplazamiento de idle y de salto), sin tocar anclas.
+    if (season === 'christmas') drawSantaHat(ctx, x + hx, y + hop + hy);
     ctx.drawImage(spriteCanvas(DESK_H), x + DESK_DX, y + DESK_DY);
     // Con reduced-motion el código de la pantalla no se desplaza (scroll en t = 0).
     drawMonitor(ctx, x + MONITOR_DX, y + MONITOR_DY, monitor, reduced ? 0 : t, st.seed);
@@ -432,6 +451,14 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
     }
 
     const now = Date.now();
+    if (now - seasonAt >= SEASON_CHECK_MS) {
+      seasonAt = now;
+      const next = seasonFor(new Date(now));
+      if (next !== season) {
+        season = next;
+        background = buildBackground(season);
+      }
+    }
     const scale = Math.max(1, Math.floor(getScale()));
     if (scale !== appliedScale) applyScale(scale);
     const dt = lastT === null ? 0 : Math.min(0.05, Math.max(0, (t - lastT) / 1000));
@@ -466,11 +493,17 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
     ctx.drawImage(background, 0, 0);
 
     // Pared viva: ventana con cielo, reloj, alarma y LEDs del servidor.
+    const xmas = season === 'christmas';
     for (const zone of ZONE_LIST) {
       drawWindow(ctx, zone, t, cur, reduced);
+      if (xmas) drawSnow(ctx, zone, t, reduced);
       if (zone.dept === 'pm') drawWallClock(ctx, zone, cur.hours, cur.minutes);
       drawAlarm(ctx, zone, t, errorsByDept[zone.dept] > 0, reduced);
       if (zone.dept === 'engineering') paintRackLeds(ctx, zone, t, reduced);
+      if (xmas) {
+        drawGarland(ctx, zone, t, reduced);
+        drawTreeLights(ctx, zone, t, reduced);
+      }
     }
 
     for (const dept of DEPTS) {

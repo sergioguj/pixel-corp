@@ -167,6 +167,11 @@ El detalle de `PreToolUse` es `file_path`, `command`, `pattern`, `path` o `descr
 - `client/src/state/history.js`: utilidades puras (`initials`, `formatElapsed`, `elapsedFraction`, `formatClock`, `recentTasks`, `filterLog`, `markContinuations`, `isSprintDone`, `progressSegments`).
 - App poda el store cada 30 s con `pruneStale`.
 
+### Temporada navideña
+- `client/src/canvas/season.js`: `getSeason(date)` devuelve `'christmas'` en diciembre (mes local) y `null` el resto del año. `resolveSeason(date, search)` admite los overrides `?season=christmas` y `?season=none`.
+- `client/src/canvas/christmas.js` + sprites `TREE`, `GIFT_A`, `GIFT_B` y `SANTA_HAT` en `sprites.js`. Dibuja un árbol con luces en secuencia y estrella (sustituye a la planta en `PLANT_OFFSET`), regalos, una guirnalda en el borde superior de cada pared, nieve tras las ventanas con nieve en el alféizar y gorro de Papá Noel en los personajes (sigue el movimiento de la cabeza; no altera bocadillo, selección ni `pickAgent`).
+- `buildBackground(season)` regenera el fondo si cambia la temporada, comprobándolo como mucho una vez por minuto. Con reduced-motion, luces fijas y nieve estática. Fuera de temporada, la oficina no cambia.
+
 ---
 
 ## Anexo — Sandbox `task-cli` (`sandbox/task-cli/`)

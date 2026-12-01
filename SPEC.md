@@ -92,12 +92,33 @@ El detalle de `PreToolUse` es `file_path`, `command`, `pattern`, `path` o `descr
 
 ## Hito 4 — Resumen y bocadillos
 
-**Resumen** (`client/src/state/summary.js`, `client/src/components/SummaryPanel.jsx`)
-- `summarize(agents, log, now)` → `{ headline, counts, departments, highlights }`. Función pura, sin DOM.
-- Los contadores excluyen `pm`. Titulares: «Sin agentes conectados», «Oficina en reposo» (con «· N con error(es)» si procede) o «N agentes activos: X trabajando, Y revisando».
-- Una línea por departamento con `DEPT_LABEL` (PM, Ingeniería, QA, Documentación).
-- `highlights`: errores, tareas terminadas y reintentos (un `working` tras un `error` del mismo agente). Máximo 4, los más recientes primero, con `relativeTime` («hace 5 s», «hace 3 min», «hace 2 h»).
-- `SummaryPanel` es una ventana «Resumen» con tick de 1 s (`useNow`).
+**Resumen** (`client/src/state/summary.js`, `client/src/state/narrate.js`, `client/src/components/SummaryPanel.jsx`)
+- `summarize(agents, log, now)` → `{ headline, story, counts, departments, highlights }`. Función pura, sin DOM. Es determinista y sin LLM: mismo estado y mismo `now` dan el mismo texto.
+- `counts`: `{ idle, working, reviewing, done, error, total }` (`countStatuses`). Excluye `pm`.
+- `headline` por escenario, en este orden:
+  - Hay errores: «Atención: <agente> <predicado>.» con uno, o «Atención: A y B tienen problemas.» con varios.
+  - Sin agentes de trabajo y el PM activo: «<PM> <predicado>.»; la historia indica que aún no ha arrancado ningún agente.
+  - Sin agentes de trabajo y el PM en reposo: «Todo tranquilo: el PM espera nuevas tareas.»
+  - Sin ningún agente: «La oficina está vacía: todavía no hay nadie trabajando.»
+  - Hay agentes `working` o `reviewing`: «El equipo está en marcha: X y Y están activos.»
+  - Todos los agentes de trabajo en `done`: «¡Sprint cerrado! Todo el trabajo está terminado.»
+  - Resto: «Todo tranquilo: el equipo espera nuevas tareas.»
+- `story`: frase con los agentes activos o con error (`<nombre> <predicado>.`) y el balance de la jornada (p. ej. «Ya hay 2 tareas terminadas y todo va bien, sin errores.»).
+- `departments`: una entrada `{ dept, label, text }` por departamento con agentes, en orden PM, Ingeniería, QA, Documentación (`DEPT_LABEL`). Cada agente aparece como «<nombre> <predicado>», separados por «; ».
+- `highlights`: errores, tareas terminadas y reintentos (un `working` tras un `error` del mismo agente). Máximo 4, los más recientes primero, con tiempo relativo natural (p. ej. «Hace un momento, el dev frontend terminó (...).»).
+- `SummaryPanel`: ventana «Resumen» con titular, historia y una línea por departamento. La sección «Lo último» (`h3`) aparece solo si hay `highlights`. Tick de 1 s (`useNow`) para que los tiempos avancen.
+- `summary.js` también exporta `relativeTime` («hace 5 s», formato corto), que `summarize` no usa.
+
+**Helpers de lenguaje natural** (`client/src/state/narrate.js`, puro, sin DOM ni dependencias)
+- `friendlyName(agentId, countByType)`: nombres amigables (`pm-main` → «el PM», `dev-alpha` → «el dev backend», `dev-beta` → «el dev frontend», `qa-1` → «QA», `docs-1` → «Docs»). Los tipos desconocidos usan su propio nombre. Si hay varias instancias del mismo tipo, añade el sufijo: «el dev frontend (be82)». Usa `splitAgentId`.
+- `humanizeTask(task)`: traduce `"<Herramienta>: <detalle>"` del hook a gerundio.
+  - `Edit`, `MultiEdit`, `Write` → «editando <archivo>»; `Read` → «leyendo <archivo>»; `Grep` → «buscando «…»»; `Glob` → «buscando archivos»; `Agent`/`Task` → «delegando: …»; `WebFetch`/`WebSearch` → «consultando la web»; `TodoWrite` → «organizando tareas».
+  - `Bash` se clasifica por segmentos (separados por `&&`, `||`, `;` o `|`): tests → «pasando los tests»; build → «compilando»; `git commit` → «guardando cambios»; otro `git` → «revisando el historial»; `curl` → «probando la API»; `npm install`/`ci` → «instalando dependencias»; resto → «ejecutando un comando».
+  - Herramientas no listadas o texto libre: se devuelve el texto con inicial en minúscula, recortado a 60 caracteres, sin el prefijo `reintento:`.
+  - Las tareas genéricas («Iniciando tarea», «Tarea completada») se descartan con `isGenericTask`.
+- `joinList(items)`: «A», «A y B», «A, B y C». Ignora elementos vacíos.
+- `relativeTimeNatural(timestamp, now)`: «hace un momento» (< 10 s), «hace N segundos», «hace 1 minuto», «hace N minutos», «hace 1 hora», «hace N horas».
+- Exporta también `capitalize`.
 
 **Bocadillos** (`client/src/canvas/bubble.js`). Solo se muestran en `working` y `reviewing`.
 - `normalizeText`: NFD, quita diacríticos y colapsa espacios.
@@ -169,7 +190,7 @@ Detalle completo (sintaxis de captura, comandos, API, códigos de error y limita
 - **Escalado**: el escalado entero se calcula en px CSS. Con un DPR no entero (125–150 %) los píxeles pueden verse desiguales.
 - **Reconexión**: al recibir un snapshot, el cliente reinicia `lastSeen` de todos los agentes, así que la poda del cliente cuenta desde ese momento.
 - **URL del WS**: fija en código (`ws://localhost:3001/ws`); el cliente no tiene variable de entorno para cambiarla.
-- **Resumen**: con solo `pm-main` activo, el titular dice «Sin agentes conectados», porque `pm` no cuenta.
+- **Resumen**: «N tareas terminadas» cuenta agentes en `done` (`counts.done`), no tareas reales. Un mismo agente cuenta una vez.
 - **Canvas**: con más de 4 agentes en un departamento, los extra no tienen puesto; la zona muestra «+N».
 - **task-cli**: CLI y servidor no usan bloqueo de archivo. Dos escrituras simultáneas pueden perder un cambio.
 

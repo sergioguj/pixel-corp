@@ -11,6 +11,7 @@ function SummaryPanel({ agents, log }) {
   return (
     <PanelWindow title="Resumen" label="Resumen" className="summary">
       <p className="summary-headline">{summary.headline}</p>
+      <p className="summary-story">{summary.story}</p>
       {summary.departments.length > 0 && (
         <ul className="summary-depts">
           {summary.departments.map((d) => (
@@ -21,11 +22,14 @@ function SummaryPanel({ agents, log }) {
         </ul>
       )}
       {summary.highlights.length > 0 && (
-        <ul className="summary-highlights">
-          {summary.highlights.map((h, i) => (
-            <li key={i}>{h}</li>
-          ))}
-        </ul>
+        <section className="summary-recent">
+          <h3 className="summary-recent-title">Lo último</h3>
+          <ul className="summary-highlights">
+            {summary.highlights.map((h, i) => (
+              <li key={`${i}-${h}`}>{h}</li>
+            ))}
+          </ul>
+        </section>
       )}
     </PanelWindow>
   );

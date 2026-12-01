@@ -261,21 +261,39 @@ body { -webkit-font-smoothing: none; }
 .empty { color: var(--muted); font-style: italic; }
 
 /* Resumen */
-.summary-headline { margin: 0 0 6px; font-weight: bold; }
+.summary-headline { margin: 0 0 8px; font-size: 15px; line-height: 1.35; font-weight: bold; }
+.summary-story { margin: 0 0 12px; font-size: 14px; line-height: 1.6; }
 .summary-depts, .summary-highlights { list-style: none; margin: 0; padding: 0; }
 .summary-dept {
-  margin-bottom: 4px;
-  padding: 2px 0 2px 6px;
+  margin-bottom: 6px;
+  padding: 3px 0 3px 8px;
   border-left: 3px solid var(--line);
   color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
 }
 .summary-dept.dept-pm { border-color: var(--pm); }
 .summary-dept.dept-engineering { border-color: var(--engineering); }
 .summary-dept.dept-qa { border-color: var(--qa); }
 .summary-dept.dept-docs { border-color: var(--docs); }
 .summary-label { color: var(--text); font-weight: bold; }
-.summary-highlights { border-top: 1px dashed var(--line); margin-top: 6px; padding-top: 6px; }
-.summary-highlights li { color: var(--muted); }
+.summary-recent { margin-top: 12px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.summary-recent-title {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.summary-highlights li {
+  margin-bottom: 4px;
+  padding-left: 1.2em;
+  text-indent: -1.2em;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
 .summary-highlights li::before { content: '> '; color: var(--accent); }
 
 /* Agentes */

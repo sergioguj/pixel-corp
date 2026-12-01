@@ -78,6 +78,41 @@ html, body, #root { margin: 0; height: 100%; }
   margin: 0;
   padding: 10px 12px 6px;
 }
+/* Ventana de resumen: marco retro con barra de título. */
+.summary {
+  flex-shrink: 0;
+  margin: 10px 12px 0;
+  background: var(--bg);
+  border: 2px solid #000;
+  box-shadow: 3px 3px 0 #000;
+  font-size: 12px;
+}
+.summary-title {
+  padding: 3px 8px;
+  background: var(--engineering);
+  border-bottom: 2px solid #000;
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+.summary-headline { margin: 0; padding: 8px; font-weight: bold; }
+.summary-depts, .summary-highlights { list-style: none; margin: 0; padding: 0 8px 8px; }
+.summary-dept {
+  margin-bottom: 4px;
+  padding: 2px 0 2px 6px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+.summary-dept.dept-pm { border-color: var(--pm); }
+.summary-dept.dept-engineering { border-color: var(--engineering); }
+.summary-dept.dept-qa { border-color: var(--qa); }
+.summary-dept.dept-docs { border-color: var(--docs); }
+.summary-label { color: var(--text); font-weight: bold; }
+.summary-highlights { border-top: 1px dashed var(--line); padding-top: 6px; }
+.summary-highlights li { color: var(--muted); }
+.summary-highlights li::before { content: '> '; color: #ffcd75; }
+
 .agents, .log { list-style: none; margin: 0; padding: 0 12px 8px; font-size: 12px; }
 .agents { max-height: 40%; overflow-y: auto; }
 .log { flex: 1; overflow-y: auto; }

@@ -99,16 +99,6 @@ export const ICONS = {
     '...rr...',
     '...rr...',
   ],
-  lens: [
-    '..kkk...',
-    '.kcwck..',
-    '.kccck..',
-    '.kccck..',
-    '..kkko..',
-    '......o.',
-    '.......o',
-    '........',
-  ],
 };
 
 // Fuente bitmap 3×5 (filas de arriba abajo, 15 bits por glifo).
@@ -126,6 +116,10 @@ const FONT = {
   '-': '000000111000000', '.': '000000000000010', _: '000000000000111',
   '/': '001001010100100', ':': '000010000010000', '+': '000010111010000',
   ' ': '000000000000000',
+  // Puntuación extra para los bocadillos.
+  ',': '000000000010100', '!': '010010010000010', '?': '110001010000010',
+  '(': '010100100100010', ')': '010001001001010', "'": '010010000000000',
+  '#': '101111101111101',
 };
 export const FONT_W = 3;
 export const FONT_H = 5;
@@ -164,18 +158,26 @@ export function raster(name, rows, overrides = {}) {
   return canvas;
 }
 
-/** Dibuja texto con la fuente 3×5 en coordenadas lógicas. Devuelve el ancho en px. */
-export function drawText(ctx, text, x, y, color) {
+/**
+ * Dibuja texto con la fuente 3×5. `px` es el tamaño de cada píxel de fuente en las
+ * unidades actuales del contexto (1 = lógico). Devuelve el ancho en esas unidades.
+ */
+export function drawTextPx(ctx, text, x, y, px, color) {
   ctx.fillStyle = color;
   const str = String(text).toUpperCase();
   for (let i = 0; i < str.length; i++) {
     const glyph = FONT[str[i]] ?? FONT[' '];
-    const gx = x + i * (FONT_W + 1);
+    const gx = x + i * (FONT_W + 1) * px;
     for (let b = 0; b < 15; b++) {
-      if (glyph[b] === '1') ctx.fillRect(gx + (b % 3), y + Math.floor(b / 3), 1, 1);
+      if (glyph[b] === '1') ctx.fillRect(gx + (b % 3) * px, y + Math.floor(b / 3) * px, px, px);
     }
   }
-  return textWidth(str);
+  return textWidth(str) * px;
+}
+
+/** Dibuja texto con la fuente 3×5 en coordenadas lógicas. Devuelve el ancho en px. */
+export function drawText(ctx, text, x, y, color) {
+  return drawTextPx(ctx, text, x, y, 1, color);
 }
 
 export const textWidth = (text) => Math.max(0, String(text).length * (FONT_W + 1) - 1);

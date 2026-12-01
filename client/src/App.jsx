@@ -5,6 +5,7 @@ import { simulateDay } from './sources/mockSource.js';
 import { startRenderer } from './canvas/renderer.js';
 import { WIDTH, HEIGHT } from './canvas/office.js';
 import { validateEvent } from './contract.js';
+import SummaryPanel from './components/SummaryPanel.jsx';
 
 const MAX_LOG = 200;
 const STATUS_LABEL = {
@@ -22,6 +23,8 @@ export default function App() {
 
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
   const canvasRef = useRef(null);
   const stageRef = useRef(null);
   const cancelSimRef = useRef(null);
@@ -49,7 +52,10 @@ export default function App() {
   );
 
   // Bucle de render del canvas.
-  useEffect(() => startRenderer(canvasRef.current, () => agentsRef.current), []);
+  useEffect(
+    () => startRenderer(canvasRef.current, () => agentsRef.current, () => scaleRef.current),
+    [],
+  );
 
   // Escalado entero que cabe en el área disponible.
   useEffect(() => {
@@ -106,6 +112,8 @@ export default function App() {
         </section>
 
         <aside className="panel">
+          <SummaryPanel agents={agents} log={log} />
+
           <h2>Agentes ({agentList.length})</h2>
           <ul className="agents">
             {agentList.length === 0 && <li className="empty">Sin agentes todavía</li>}

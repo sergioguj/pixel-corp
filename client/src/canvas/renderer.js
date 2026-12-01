@@ -1,11 +1,18 @@
 import { PALETTE, DEPARTMENT_THEME, HAIR_COLORS } from './palette.js';
-import { CHARACTER, DESK, MONITOR, MONITOR_SCREEN, PLANT, ICONS, raster, drawText, textWidth } from './sprites.js';
+import { CHARACTER, DESK, MONITOR, MONITOR_SCREEN, PLANT, ICONS, raster, drawText, drawTextPx, textWidth } from './sprites.js';
 import {
   WIDTH, HEIGHT, WALL_H, ZONES, SEATS_PER_ZONE, PLANT_OFFSET, seatPosition, assignSeats,
 } from './office.js';
+import { BUBBLE, bubbleText, glyphPixel, layoutBubble } from './bubble.js';
 
 const DONE_ICON_MS = 4000;
 const TILE = 8;
+const BUBBLE_BOB_MS = 500;
+// Estados que muestran bocadillo con la tarea actual.
+const BUBBLE_STATUSES = new Set(['working', 'reviewing']);
+// Posición de la cabeza respecto al puesto (centro del sprite y fila del pelo).
+const HEAD_DX = 8;
+const HEAD_DY = 2;
 
 // Desplazamientos de cada elemento respecto a la posición del personaje en el puesto.
 const DESK_DX = -2;
@@ -88,9 +95,8 @@ function drawSeat(ctx, { agentId, agent, index }, t, now) {
       monitor = 'on';
       break;
     case 'reviewing':
+      // Sin icono: el bocadillo con la tarea ocupa su lugar (ver drawBubble).
       monitor = 'on';
-      icon = 'lens';
-      iconBob = Math.floor(t / 300) % 2;
       break;
     case 'done':
       monitor = 'done';
@@ -127,6 +133,59 @@ function drawEmptySeat(ctx, dept, index) {
   ctx.drawImage(raster('monitor', MONITOR, { x: PALETTE.m }), x + MONITOR_DX, y + MONITOR_DY);
 }
 
+/**
+ * Bocadillo de cómic: contorno negro 1px lógico, relleno blanco, colita hacia la cabeza
+ * y texto en píxeles de pantalla (más pequeño que la rejilla lógica, siempre nítido).
+ */
+function paintBubble(ctx, rect, bob, scale) {
+  const { x, w, h, tailX, text } = rect;
+  const y = Math.max(0, rect.y + bob); // nunca por encima del canvas
+  const bottom = y + h; // primera fila bajo el cuerpo (donde nace la colita)
+
+  ctx.fillStyle = PALETTE.k;
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = PALETTE.w;
+  ctx.fillRect(x + 1, y + 1, w - 2, h - 2);
+
+  // Colita: abre el borde inferior y dibuja un triángulo de 2 filas + punta.
+  ctx.fillStyle = PALETTE.k;
+  ctx.fillRect(tailX - 2, bottom - 1, 1, 1);
+  ctx.fillRect(tailX + 2, bottom - 1, 1, 1);
+  ctx.fillStyle = PALETTE.w;
+  ctx.fillRect(tailX - 1, bottom - 1, 3, 1);
+  ctx.fillStyle = PALETTE.k;
+  ctx.fillRect(tailX - 1, bottom, 1, 1);
+  ctx.fillRect(tailX + 1, bottom, 1, 1);
+  ctx.fillStyle = PALETTE.w;
+  ctx.fillRect(tailX, bottom, 1, 1);
+  ctx.fillStyle = PALETTE.k;
+  ctx.fillRect(tailX, bottom + 1, 1, 1);
+
+  // Texto en coordenadas de pantalla enteras: sin transformación lógica, para que los píxeles salgan nítidos.
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  drawTextPx(
+    ctx, text,
+    (x + 1 + BUBBLE.PAD_X) * scale, (y + 1 + BUBBLE.PAD_Y) * scale,
+    glyphPixel(scale), PALETTE.k,
+  );
+  ctx.restore();
+}
+
+/** Bocadillo de tarea sobre la cabeza del agente (se pinta en la pasada final). */
+function drawBubble(ctx, { agent, index }, t, scale) {
+  const { x, y } = seatPosition(agent.department, index);
+  const rect = layoutBubble({
+    text: bubbleText(agent.task, agent.status, BUBBLE.MAX_TEXT_W, scale),
+    headX: x + HEAD_DX,
+    headY: y + HEAD_DY,
+    scale,
+  });
+  // Pequeño "bob" vertical para que se vea que el agente está activo.
+  const bob = -(Math.floor(t / BUBBLE_BOB_MS) % 2);
+  paintBubble(ctx, rect, bob, scale);
+}
+
 function hash(str) {
   let h = 0;
   for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
@@ -134,20 +193,31 @@ function hash(str) {
 }
 
 /**
- * Arranca el bucle requestAnimationFrame sobre `canvas` (320×180 lógicos).
- * `getAgents()` devuelve el Map actual del store.
+ * Arranca el bucle requestAnimationFrame sobre `canvas`.
+ * El canvas tiene el backing store de WIDTH×HEIGHT × escala entera, con transformación
+ * lógica para el fondo y los sprites. `getAgents()` devuelve el Map actual del store;
+ * `getScale()` la escala entera vigente (cambios se aplican en el siguiente frame).
  * @returns {() => void} stop()
  */
-export function startRenderer(canvas, getAgents) {
-  canvas.width = WIDTH;
-  canvas.height = HEIGHT;
+export function startRenderer(canvas, getAgents, getScale = () => 1) {
   const ctx = canvas.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
   const background = buildBackground();
   let rafId = 0;
+  let appliedScale = 0;
+
+  // Ajusta el backing store a la escala. Redimensionar el canvas resetea el contexto.
+  const applyScale = (scale) => {
+    canvas.width = WIDTH * scale;
+    canvas.height = HEIGHT * scale;
+    ctx.imageSmoothingEnabled = false;
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    appliedScale = scale;
+  };
 
   const loop = (t) => {
     const now = Date.now();
+    const scale = Math.max(1, Math.floor(getScale()));
+    if (scale !== appliedScale) applyScale(scale);
     ctx.drawImage(background, 0, 0);
 
     const { seated, overflow } = assignSeats(getAgents());
@@ -163,6 +233,10 @@ export function startRenderer(canvas, getAgents) {
       }
     }
     for (const seat of seated) drawSeat(ctx, seat, t, now);
+    // Pasada final: los bocadillos quedan por encima de puestos y personajes.
+    for (const seat of seated) {
+      if (BUBBLE_STATUSES.has(seat.agent.status)) drawBubble(ctx, seat, t, scale);
+    }
 
     rafId = requestAnimationFrame(loop);
   };

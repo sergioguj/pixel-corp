@@ -7,6 +7,8 @@
   <title>Tareas</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='8'%20fill='%234F46E5'/%3E%3Cpath%20d='M9%2016.5l4.5%204.5L23%2011.5'%20fill='none'%20stroke='%23fff'%20stroke-width='3.5'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
+  <!-- parse.js es un script clásico: debe ejecutarse antes que app.js (módulo, diferido). -->
+  <script src="parse.js" defer></script>
   <script type="module" src="app.js"></script>
 </head>
 <body>
@@ -17,9 +19,25 @@
     </div>
   </noscript>
 
-  <main class="card">
+  <main class="card" id="app">
     <header class="card-header">
-      <h1 class="card-title">Tareas</h1>
+      <div class="header-row">
+        <h1 class="card-title">Tareas</h1>
+        <div class="header-actions">
+          <span class="live" id="live" data-state="connecting" role="status">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span id="live-text">Conectando…</span>
+          </span>
+          <button class="icon-btn" id="theme-btn" type="button" aria-label="Cambiar tema">
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          </button>
+          <button class="palette-open" id="palette-open" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="Buscar tareas y acciones (Ctrl+K)">
+            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M16 16l4.5 4.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+            <span class="palette-open-label">Buscar</span>
+            <kbd aria-hidden="true">Ctrl K</kbd>
+          </button>
+        </div>
+      </div>
       <p class="today" id="today"></p>
       <p class="summary" id="summary" aria-live="polite"></p>
       <div class="progress" id="progress" role="progressbar" aria-label="Progreso de tareas completadas" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -29,17 +47,38 @@
 
     <form class="add-form" id="add-form" autocomplete="off">
       <label class="sr-only" for="new-task">Nueva tarea</label>
-      <input class="add-input" id="new-task" name="title" type="text" placeholder="¿Qué tienes que hacer?">
+      <input class="add-input" id="new-task" name="title" type="text" maxlength="200" placeholder="Ej.: Llamar a Ana mañana 10:00 #trabajo !alta" aria-describedby="add-help">
       <button class="btn-primary" id="add-btn" type="submit" aria-label="Añadir" disabled>
         <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
         <span class="btn-label">Añadir</span>
       </button>
     </form>
 
+    <div class="add-extra">
+      <div class="preview-live" id="preview-live" aria-live="polite">
+        <div class="preview" id="preview" hidden></div>
+      </div>
+      <p class="add-help" id="add-help">
+        Sintaxis: <code>#etiqueta</code> <code>!alta</code> <code>!baja</code> <code>hoy</code> <code>mañana</code> <code>lunes</code> <code>en 3 días</code> <code>12/05</code> <code>18:30</code> o <code>a las 9</code>
+      </p>
+    </div>
+
+    <div class="filters views" id="views" role="group" aria-label="Vista">
+      <button class="filter" type="button" data-view="list" aria-pressed="true">Lista</button>
+      <button class="filter" type="button" data-view="focus" aria-pressed="false">Enfoque</button>
+      <button class="filter" type="button" data-view="today" aria-pressed="false">Hoy</button>
+    </div>
+
     <div class="filters" id="filters" role="group" aria-label="Filtrar tareas">
       <button class="filter" type="button" data-filter="all" aria-pressed="true">Todas <span class="count" data-count="all">0</span></button>
       <button class="filter" type="button" data-filter="pending" aria-pressed="false">Pendientes <span class="count" data-count="pending">0</span></button>
       <button class="filter" type="button" data-filter="done" aria-pressed="false">Completadas <span class="count" data-count="done">0</span></button>
+    </div>
+
+    <div class="tag-bar" id="tag-bar" hidden>
+      <span class="tag-bar-label" id="tag-bar-label">Etiquetas</span>
+      <div class="tag-chips" id="tag-chips" role="group" aria-labelledby="tag-bar-label"></div>
+      <button class="btn-link" id="tag-clear" type="button" hidden>Quitar filtro</button>
     </div>
 
     <div class="list-area" id="list-area" aria-busy="true">
@@ -55,6 +94,7 @@
       </div>
 
       <ul class="tasks" id="task-list" hidden></ul>
+      <div class="focus-view" id="focus-view" hidden></div>
 
       <div class="empty" id="empty" hidden>
         <svg class="empty-art" viewBox="0 0 96 96" aria-hidden="true" focusable="false">
@@ -72,12 +112,29 @@
     </div>
   </main>
 
-  <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
+  <div class="palette-backdrop" id="palette" hidden>
+    <div class="palette" role="dialog" aria-modal="true" aria-labelledby="palette-title">
+      <h2 class="sr-only" id="palette-title">Paleta de comandos</h2>
+      <div class="palette-search">
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M16 16l4.5 4.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+        <input class="palette-input" id="palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" aria-activedescendant="" placeholder="Buscar tareas, #etiquetas o acciones" autocomplete="off" spellcheck="false">
+        <button class="icon-btn" id="palette-close" type="button" aria-label="Cerrar paleta">
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <ul class="palette-list" id="palette-list" role="listbox" aria-label="Resultados"></ul>
+      <p class="palette-empty" id="palette-empty" hidden>Sin resultados</p>
+      <p class="palette-hint" aria-hidden="true">↑ ↓ navegar · Enter ejecutar · Esc cerrar</p>
+    </div>
+  </div>
+
+  <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="false"></div>
 
   <template id="toast-tpl">
     <div class="toast">
       <svg class="toast-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l10 18H2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v4M12 17.5v.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
       <p class="toast-msg"></p>
+      <button class="toast-action" type="button" hidden></button>
       <button class="toast-close" type="button" aria-label="Cerrar aviso">
         <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
       </button>

@@ -8,7 +8,7 @@ const store = require('./store');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 10 * 1024;
 
-const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 function securityHeaders(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -95,7 +95,8 @@ function readBody(req, res, cb) {
   req.on('error', () => { aborted = true; });
 }
 
-function handleApi(req, res, pathname) {
+function handleApi(req, res, pathname, ctx) {
+  const notify = ctx.notify;
   const method = req.method;
   if (pathname === '/api/tasks') {
     if (method === 'GET') {
@@ -121,13 +122,65 @@ function handleApi(req, res, pathname) {
           return sendError(res, 400, 'El body debe ser un objeto JSON');
         }
         try {
-          sendJson(res, 201, store.addTask(data.title));
+          const task = store.addTask(data);
+          sendJson(res, 201, task);
+          notify();
         } catch (err) {
           handleStoreError(res, err);
         }
       });
     }
     return sendError(res, 405, 'Método no permitido', { Allow: 'GET, POST' });
+  }
+
+  if (pathname === '/api/events') {
+    if (method !== 'GET') return sendError(res, 405, 'Método no permitido', { Allow: 'GET' });
+    return ctx.subscribe(req, res);
+  }
+
+  const one = /^\/api\/tasks\/([^/]*)$/.exec(pathname);
+  if (one) {
+    if (method !== 'PATCH' && method !== 'DELETE') {
+      return sendError(res, 405, 'Método no permitido', { Allow: 'PATCH, DELETE' });
+    }
+    let id;
+    try {
+      id = store.parseId(decodeURIComponent(one[1]));
+    } catch (err) {
+      req.resume();
+      return sendError(res, 400, `Id inválido: ${one[1]}`);
+    }
+    if (method === 'DELETE') {
+      req.resume();
+      try {
+        store.removeTask(id);
+      } catch (err) {
+        return handleStoreError(res, err);
+      }
+      res.writeHead(204, { 'Cache-Control': 'no-cache' });
+      res.end();
+      notify();
+      return;
+    }
+    if (!isJson(req)) {
+      req.resume();
+      return sendError(res, 415, 'Content-Type debe ser application/json');
+    }
+    return readBody(req, res, (raw) => {
+      let data;
+      try {
+        data = JSON.parse(raw);
+      } catch (err) {
+        return sendError(res, 400, 'JSON inválido en el body');
+      }
+      try {
+        const task = store.updateTask(id, data);
+        sendJson(res, 200, task);
+        notify();
+      } catch (err) {
+        handleStoreError(res, err);
+      }
+    });
   }
 
   const m = /^\/api\/tasks\/([^/]*)\/done$/.exec(pathname);
@@ -142,7 +195,10 @@ function handleApi(req, res, pathname) {
     req.resume();
     if (!isJson(req)) return sendError(res, 415, 'Content-Type debe ser application/json');
     try {
-      return sendJson(res, 200, store.completeTask(id));
+      const task = store.completeTask(id);
+      sendJson(res, 200, task);
+      notify();
+      return;
     } catch (err) {
       return handleStoreError(res, err);
     }
@@ -182,19 +238,118 @@ function serveStatic(req, res, pathname) {
   });
 }
 
+const KEEPALIVE_MS = 25000;
+const DEBOUNCE_MS = 100;
+
+/** Hub de Server-Sent Events: difunde la lista de tareas cuando cambia (API o archivo externo). */
+function createHub() {
+  const clients = new Set();
+  let watcher = null;
+  let timer = null;
+
+  function snapshot() {
+    return JSON.stringify(store.listTasks());
+  }
+
+  function frame(json) {
+    return `event: tasks\ndata: ${json}\n\n`;
+  }
+
+  function broadcast() {
+    if (clients.size === 0) return;
+    let json;
+    try {
+      json = snapshot();
+    } catch (err) {
+      return; // archivo a medias o corrupto: se reintenta en el siguiente cambio
+    }
+    for (const c of clients) {
+      if (c.last === json) continue;
+      c.last = json;
+      c.res.write(frame(json));
+    }
+  }
+
+  function startWatch() {
+    if (watcher) return;
+    const file = path.resolve(store.getFile());
+    const base = path.basename(file);
+    try {
+      watcher = fs.watch(path.dirname(file), { persistent: false }, (evt, name) => {
+        if (name && name.toString() !== base) return;
+        clearTimeout(timer);
+        timer = setTimeout(broadcast, DEBOUNCE_MS);
+      });
+      watcher.on('error', stopWatch);
+    } catch (err) {
+      watcher = null;
+    }
+  }
+
+  function stopWatch() {
+    clearTimeout(timer);
+    if (watcher) watcher.close();
+    watcher = null;
+  }
+
+  function remove(c) {
+    clearInterval(c.ka);
+    clients.delete(c);
+    if (clients.size === 0) stopWatch();
+  }
+
+  function subscribe(req, res) {
+    let json;
+    try {
+      json = snapshot();
+    } catch (err) {
+      return handleStoreError(res, err);
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.write(frame(json));
+    const c = { res, last: json, ka: setInterval(() => res.write(': keep-alive\n\n'), KEEPALIVE_MS) };
+    c.ka.unref();
+    clients.add(c);
+    startWatch();
+    res.on('close', () => remove(c));
+  }
+
+  function closeAll() {
+    for (const c of [...clients]) {
+      remove(c);
+      c.res.end();
+    }
+    stopWatch();
+  }
+
+  return { subscribe, notify: broadcast, closeAll };
+}
+
 function createServer() {
-  return http.createServer((req, res) => {
+  const hub = createHub();
+  const server = http.createServer((req, res) => {
     try {
       securityHeaders(res);
       if (!hostAllowed(req)) return sendError(res, 403, 'Host no permitido');
       const pathname = (req.url || '/').split('?')[0].split('#')[0];
-      if (pathname === '/api' || pathname.startsWith('/api/')) return handleApi(req, res, pathname);
+      if (pathname === '/api' || pathname.startsWith('/api/')) return handleApi(req, res, pathname, hub);
       return serveStatic(req, res, pathname);
     } catch (err) {
       if (!res.headersSent) sendError(res, 500, 'Error interno');
       else res.destroy();
     }
   });
+  const origClose = server.close;
+  server.close = function close(...args) {
+    hub.closeAll();
+    return origClose.apply(this, args);
+  };
+  return server;
 }
 
 if (require.main === module) {

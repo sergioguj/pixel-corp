@@ -8,8 +8,30 @@ import { validateEvent } from './contract.js';
  * Usa `port: 0` en tests para obtener un puerto libre.
  * @returns {Promise<{ app, httpServer, wss, port: number, close: () => Promise<void> }>}
  */
-export function createServer({ port = 3001 } = {}) {
-  const agents = new Map(); // agentId -> último evento
+export const DEFAULT_AGENT_TTL_MS = 10 * 60 * 1000;
+export const DEFAULT_AGENT_STALE_MS = 30 * 60 * 1000;
+const PRUNE_INTERVAL_MS = 60_000;
+const PRUNABLE_STATUS = new Set(['done', 'idle']);
+
+export function createServer({ port = 3001, agentTtlMs = DEFAULT_AGENT_TTL_MS, agentStaleMs = DEFAULT_AGENT_STALE_MS } = {}) {
+  // agentId -> { event, receivedAt }; receivedAt = hora de recepción del servidor.
+  const agents = new Map();
+
+  /**
+   * Nunca poda pm. Elimina done/idle con más de agentTtlMs sin eventos y, como red de
+   * seguridad ante fantasmas (p. ej. Ctrl+C sin SubagentStop), cualquier estado con más
+   * de agentStaleMs sin eventos. Se mide con receivedAt (hora del servidor).
+   */
+  function pruneAgents(now = Date.now()) {
+    for (const [id, { event, receivedAt }] of agents) {
+      if (event.department === 'pm') continue;
+      const limit = PRUNABLE_STATUS.has(event.status) ? Math.min(agentTtlMs, agentStaleMs) : agentStaleMs;
+      if (now - receivedAt > limit) agents.delete(id);
+    }
+  }
+
+  const pruneTimer = setInterval(pruneAgents, PRUNE_INTERVAL_MS);
+  pruneTimer.unref();
 
   const app = express();
 
@@ -33,7 +55,7 @@ export function createServer({ port = 3001 } = {}) {
     if (!result.ok) {
       return res.status(400).json({ ok: false, errors: result.errors });
     }
-    agents.set(result.event.agentId, result.event);
+    agents.set(result.event.agentId, { event: result.event, receivedAt: Date.now() });
     broadcast(JSON.stringify(result.event));
     res.status(202).json({ ok: true });
   });
@@ -48,7 +70,8 @@ export function createServer({ port = 3001 } = {}) {
   const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
 
   wss.on('connection', (socket) => {
-    socket.send(JSON.stringify({ type: 'snapshot', agents: [...agents.values()] }));
+    pruneAgents();
+    socket.send(JSON.stringify({ type: 'snapshot', agents: [...agents.values()].map((a) => a.event) }));
   });
 
   function broadcast(message) {
@@ -58,6 +81,7 @@ export function createServer({ port = 3001 } = {}) {
   }
 
   function close() {
+    clearInterval(pruneTimer);
     for (const client of wss.clients) client.terminate();
     return new Promise((resolve, reject) => {
       wss.close(() => {

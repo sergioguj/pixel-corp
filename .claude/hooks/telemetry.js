@@ -31,6 +31,12 @@ function describeTool(name, input = {}) {
   return truncate(detail ? `${name}: ${detail}` : name);
 }
 
+/** agentId por instancia: `${agent_type}#${últimos 4 alfanuméricos de agent_id}`; sin agent_id, agent_type. */
+function instanceId(agentType, rawId) {
+  const short = String(rawId ?? '').replace(/[^a-zA-Z0-9]/g, '').slice(-4);
+  return short ? `${agentType}#${short}` : agentType;
+}
+
 /** Traduce el payload del hook al contrato. Devuelve null si no hay que emitir nada. */
 function buildEvent(input, now = Date.now()) {
   if (!input || typeof input !== 'object') return null;
@@ -38,7 +44,7 @@ function buildEvent(input, now = Date.now()) {
   const agentType = input.agent_type;
   const department = AGENT_DEPARTMENTS[agentType];
   const subagent = (status, task) => ({
-    agentId: agentType,
+    agentId: instanceId(agentType, input.agent_id),
     department,
     status: status === 'working' && department === 'qa' ? 'reviewing' : status,
     task,

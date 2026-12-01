@@ -50,7 +50,7 @@ const cases = [
   {
     name: 'SubagentStart dev-alpha -> engineering working',
     payload: { ...base, hook_event_name: 'SubagentStart', agent_id: 'a1', agent_type: 'dev-alpha' },
-    expected: { agentId: 'dev-alpha', department: 'engineering', status: 'working', task: 'Iniciando tarea' },
+    expected: { agentId: 'dev-alpha#a1', department: 'engineering', status: 'working', task: 'Iniciando tarea' },
   },
   {
     name: 'PreToolUse dentro de dev-beta -> engineering working con la herramienta',
@@ -58,7 +58,7 @@ const cases = [
       ...base, hook_event_name: 'PreToolUse', agent_id: 'a2', agent_type: 'dev-beta',
       tool_name: 'Edit', tool_input: { file_path: 'client/src/App.jsx' }, tool_use_id: 't1',
     },
-    expected: { agentId: 'dev-beta', department: 'engineering', status: 'working', task: 'Edit: client/src/App.jsx' },
+    expected: { agentId: 'dev-beta#a2', department: 'engineering', status: 'working', task: 'Edit: client/src/App.jsx' },
   },
   {
     name: 'PreToolUse dentro de qa-1 -> qa reviewing',
@@ -66,12 +66,12 @@ const cases = [
       ...base, hook_event_name: 'PreToolUse', agent_id: 'a3', agent_type: 'qa-1',
       tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_use_id: 't2',
     },
-    expected: { agentId: 'qa-1', department: 'qa', status: 'reviewing', task: 'Bash: npm test' },
+    expected: { agentId: 'qa-1#a3', department: 'qa', status: 'reviewing', task: 'Bash: npm test' },
   },
   {
     name: 'SubagentStop docs-1 -> docs done',
     payload: { ...base, hook_event_name: 'SubagentStop', agent_id: 'a4', agent_type: 'docs-1', stop_hook_active: false },
-    expected: { agentId: 'docs-1', department: 'docs', status: 'done', task: 'Tarea completada' },
+    expected: { agentId: 'docs-1#a4', department: 'docs', status: 'done', task: 'Tarea completada' },
   },
   {
     name: 'Stop -> pm-main idle',
@@ -103,6 +103,34 @@ for (const { name, payload, expected } of cases) {
     }
   });
 }
+
+test('instancias paralelas del mismo agente -> agentId distinto y estable', async () => {
+  const srv = await fakeServer();
+  try {
+    const mk = (hook, id, extra = {}) => ({ ...base, hook_event_name: hook, agent_type: 'dev-beta', agent_id: id, ...extra });
+    const tool = { tool_name: 'Edit', tool_input: { file_path: 'a.js' } };
+    await runHook(mk('SubagentStart', 'a3cdbaeb8a914be82'), srv.url);
+    await runHook(mk('SubagentStart', 'ffff0000deadbeef'), srv.url);
+    await runHook(mk('PreToolUse', 'a3cdbaeb8a914be82', tool), srv.url);
+    await runHook(mk('SubagentStop', 'a3cdbaeb8a914be82'), srv.url);
+    assert.deepEqual(
+      srv.received.map((r) => r.body.agentId),
+      ['dev-beta#be82', 'dev-beta#beef', 'dev-beta#be82', 'dev-beta#be82'],
+    );
+  } finally {
+    await srv.close();
+  }
+});
+
+test('payload sin agent_id -> agentId = agent_type', async () => {
+  const srv = await fakeServer();
+  try {
+    await runHook({ ...base, hook_event_name: 'SubagentStart', agent_type: 'dev-alpha' }, srv.url);
+    assert.equal(srv.received[0].body.agentId, 'dev-alpha');
+  } finally {
+    await srv.close();
+  }
+});
 
 test('no emite nada para PreToolUse del agente principal ni para subagentes ajenos', async () => {
   const srv = await fakeServer();

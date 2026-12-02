@@ -1,17 +1,20 @@
 /**
  * Guion de una jornada (~30 s a speed=1). Cada paso: [segundo, agentId, department, status, task].
  * PM planifica → 2 devs → QA revisa → un dev falla y reintenta → Docs → todos done → PM idle.
+ * dev-beta#a1b2 es una instancia extra: entra a mitad de jornada, termina y queda idle (ida y vuelta a la sala).
  */
 const SCRIPT = [
   [0, 'pm-main', 'pm', 'working', 'Planificando el sprint'],
   [3, 'dev-alpha', 'engineering', 'working', 'Implementando endpoint /login'],
   [4, 'dev-beta', 'engineering', 'working', 'Maquetando dashboard'],
   [5, 'pm-main', 'pm', 'reviewing', 'Supervisando avance'],
+  [6, 'dev-beta#a1b2', 'engineering', 'working', 'Revisando CI del dashboard'],
   [9, 'qa-1', 'qa', 'reviewing', 'Revisando /login'],
   [12, 'dev-alpha', 'engineering', 'error', 'Test de /login falla'],
   [13, 'qa-1', 'qa', 'working', 'Reportando bug en /login'],
   [15, 'dev-alpha', 'engineering', 'working', 'Reintento: corrigiendo /login'],
   [17, 'dev-beta', 'engineering', 'done', 'Dashboard terminado'],
+  [19, 'dev-beta#a1b2', 'engineering', 'done', 'CI en verde'],
   [18, 'docs-1', 'docs', 'working', 'Documentando API de auth'],
   [20, 'qa-1', 'qa', 'reviewing', 'Re-test de /login'],
   [22, 'dev-alpha', 'engineering', 'done', '/login corregido'],
@@ -21,6 +24,7 @@ const SCRIPT = [
   [30, 'pm-main', 'pm', 'idle', 'Fin de la jornada'],
   [30, 'dev-alpha', 'engineering', 'idle', 'Esperando tareas'],
   [30, 'dev-beta', 'engineering', 'idle', 'Esperando tareas'],
+  [30, 'dev-beta#a1b2', 'engineering', 'idle', 'Esperando tareas'],
   [30, 'qa-1', 'qa', 'idle', 'Esperando tareas'],
   [30, 'docs-1', 'docs', 'idle', 'Esperando tareas'],
 ];

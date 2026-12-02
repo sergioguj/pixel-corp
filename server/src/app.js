@@ -2,6 +2,7 @@ import http from 'node:http';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import { validateEvent } from './contract.js';
+import { validateUsage } from './usageContract.js';
 
 /**
  * Crea el puente de telemetría (HTTP + WebSocket en /ws).
@@ -20,6 +21,7 @@ export function createServer({
   host,
   agentTtlMs = DEFAULT_AGENT_TTL_MS,
   agentStaleMs = DEFAULT_AGENT_STALE_MS,
+  maxUsageRecords = 1000,
   consoleEnabled = false,
   consoleOrigins = DEFAULT_CONSOLE_ORIGINS,
   // ({ onMessage }) => sesión { handle(cmd), snapshot(), close() }; ver consoleSession.js
@@ -30,6 +32,8 @@ export function createServer({
   }
   // agentId -> { event, receivedAt }; receivedAt = hora de recepción del servidor.
   const agents = new Map();
+  // `${sessionId}|${agentId}|${model}` -> registro de uso (acumulado; se sustituye, no se suma).
+  const usage = new Map();
 
   /**
    * Nunca poda pm. Elimina done/idle con más de agentTtlMs sin eventos y, como red de
@@ -71,6 +75,20 @@ export function createServer({
     }
     agents.set(result.event.agentId, { event: result.event, receivedAt: Date.now() });
     broadcast(JSON.stringify(result.event));
+    res.status(202).json({ ok: true });
+  });
+
+  app.post('/usage', (req, res) => {
+    const result = validateUsage(req.body);
+    if (!result.ok) {
+      return res.status(400).json({ ok: false, errors: result.errors });
+    }
+    const r = result.record;
+    const key = `${r.sessionId}|${r.agentId}|${r.model}`;
+    usage.delete(key); // re-insertar para que quede como el más reciente
+    usage.set(key, r);
+    while (usage.size > maxUsageRecords) usage.delete(usage.keys().next().value);
+    broadcast(JSON.stringify({ type: 'usage', record: r }));
     res.status(202).json({ ok: true });
   });
 
@@ -156,7 +174,7 @@ export function createServer({
 
   wss.on('connection', (socket) => {
     pruneAgents();
-    socket.send(JSON.stringify({ type: 'snapshot', agents: [...agents.values()].map((a) => a.event) }));
+    socket.send(JSON.stringify({ type: 'snapshot', agents: [...agents.values()].map((a) => a.event), usage: [...usage.values()] }));
   });
 
   function broadcast(message) {

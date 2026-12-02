@@ -1,15 +1,26 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createState, applyEvent, applyEvents, applySnapshot, pruneStale } from './state/agentsStore.js';
 import { connectWs } from './sources/wsSource.js';
 import { simulateDay } from './sources/mockSource.js';
+import { connectConsole } from './sources/consoleSource.js';
+import { createConsoleMock } from './sources/consoleMock.js';
 import { startRenderer } from './canvas/renderer.js';
 import { pickAgent } from './canvas/picking.js';
 import { WIDTH, HEIGHT } from './canvas/office.js';
 import { validateEvent } from './contract.js';
 import { countStatuses } from './state/summary.js';
 import { isSprintDone } from './state/history.js';
-import { readCrtPref, writeCrtPref } from './state/prefs.js';
+import { initialConsoleState, reduceConsole } from './state/consoleStore.js';
+import {
+  readCrtPref,
+  writeCrtPref,
+  readConsoleMode,
+  writeConsoleMode,
+  readConsoleOpen,
+  writeConsoleOpen,
+} from './state/prefs.js';
 import Header from './components/Header.jsx';
+import ConsoleDock from './components/console/ConsoleDock.jsx';
 import DayProgress from './components/DayProgress.jsx';
 import Stage from './components/Stage.jsx';
 import SummaryPanel from './components/SummaryPanel.jsx';
@@ -32,6 +43,16 @@ export default function App() {
   const [selectedId, setSelectedId] = useState(null);
   const [crt, setCrt] = useState(readCrtPref);
   const [toasts, setToasts] = useState([]);
+  const [consoleState, dispatchConsole] = useReducer(
+    reduceConsole,
+    undefined,
+    () => ({ ...initialConsoleState(), mode: readConsoleMode() }),
+  );
+  const [consoleOpen, setConsoleOpen] = useState(readConsoleOpen);
+  const consoleRef = useRef(null);
+  // Estado visible para los manejadores (sin reconstruirlos): decide si una acción local tiene sentido.
+  const consoleStateRef = useRef(consoleState);
+  consoleStateRef.current = consoleState;
 
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
@@ -184,6 +205,71 @@ export default function App() {
   const selectAgent = useCallback((id) => setSelectedId(id), []);
   const clearSelection = useCallback(() => setSelectedId(null), []);
 
+  // Consola: con simulación el origen es el mock; en vivo, el WebSocket /console. Al cambiar, se empieza de cero.
+  useEffect(() => {
+    dispatchConsole({ type: '@reset', mode: readConsoleMode() });
+    const handlers = {
+      onMessage: (msg) => {
+        dispatchConsole(msg);
+        // La preferencia de modo guardada manda sobre el modo con el que arranca el servidor.
+        // Un cliente en solo lectura no cambia el modo del servidor.
+        if (msg.type === 'hello' && msg.enabled === true && msg.role !== 'readonly'
+          && msg.mode !== readConsoleMode()) {
+          consoleRef.current?.send({ type: 'mode', mode: readConsoleMode() });
+        }
+      },
+      onStatus: (connected) => dispatchConsole({ type: '@status', connected }),
+    };
+    const source = simulating
+      ? createConsoleMock({ ...handlers, mode: readConsoleMode() })
+      : connectConsole(handlers);
+    consoleRef.current = source;
+    return () => {
+      source.close();
+      if (consoleRef.current === source) consoleRef.current = null;
+    };
+  }, [simulating]);
+
+  useEffect(() => writeConsoleOpen(consoleOpen), [consoleOpen]);
+
+  const toggleConsoleOpen = useCallback(() => setConsoleOpen((v) => !v), []);
+
+  // Prompt optimista: se añade antes de enviar y se retira si el envío falla.
+  const sendPrompt = useCallback((text) => {
+    const current = consoleStateRef.current;
+    if (current.role === 'readonly' || current.busy || !current.connected || current.enabled !== true) return false;
+    dispatchConsole({ type: '@prompt', text });
+    if (!consoleRef.current?.send({ type: 'prompt', text })) {
+      dispatchConsole({ type: '@promptFailed' });
+      return false;
+    }
+    return true;
+  }, []);
+
+  const interruptConsole = useCallback(() => {
+    if (consoleStateRef.current.role === 'readonly') return;
+    consoleRef.current?.send({ type: 'interrupt' });
+  }, []);
+
+  const setConsoleMode = useCallback((mode) => {
+    if (consoleStateRef.current.role === 'readonly') return;
+    writeConsoleMode(mode);
+    dispatchConsole({ type: '@mode', mode });
+    consoleRef.current?.send({ type: 'mode', mode });
+  }, []);
+
+  const answerPermission = useCallback((id, allow) => {
+    if (consoleStateRef.current.role === 'readonly') return;
+    consoleRef.current?.send({ type: 'permission', id, allow });
+    dispatchConsole({ type: '@answer', id, allow });
+  }, []);
+
+  const resetConsole = useCallback(() => {
+    if (consoleStateRef.current.role === 'readonly') return;
+    consoleRef.current?.send({ type: 'reset' });
+    dispatchConsole({ type: '@clear' });
+  }, []);
+
   // Coordenadas lógicas (WIDTH×HEIGHT) a partir de un evento de puntero sobre el canvas.
   const toLogical = (clientX, clientY) => {
     const rect = canvasRef.current.getBoundingClientRect();
@@ -256,6 +342,17 @@ export default function App() {
             <ActivityLog log={log} />
           </aside>
         </main>
+
+        <ConsoleDock
+          state={consoleState}
+          open={consoleOpen}
+          onToggleOpen={toggleConsoleOpen}
+          onSend={sendPrompt}
+          onInterrupt={interruptConsole}
+          onMode={setConsoleMode}
+          onPermission={answerPermission}
+          onReset={resetConsole}
+        />
 
         <Toasts toasts={toasts} onDismiss={dismissToast} />
       </div>

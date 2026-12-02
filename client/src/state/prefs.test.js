@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readCrtPref, writeCrtPref, CRT_KEY } from './prefs.js';
+import {
+  readCrtPref, writeCrtPref, CRT_KEY,
+  readConsoleMode, writeConsoleMode, CONSOLE_MODE_KEY,
+  readConsoleOpen, writeConsoleOpen,
+} from './prefs.js';
 
 const fakeStorage = () => {
   const map = new Map();
@@ -30,4 +34,25 @@ test('sin storage o con storage que lanza no rompe', () => {
   };
   assert.equal(readCrtPref(broken), false);
   assert.doesNotThrow(() => writeCrtPref(true, broken));
+});
+
+test('modo de la consola: por defecto manual, solo acepta modos válidos', () => {
+  const storage = fakeStorage();
+  assert.equal(readConsoleMode(storage), 'manual');
+  writeConsoleMode('plan', storage);
+  assert.equal(readConsoleMode(storage), 'plan');
+  writeConsoleMode('bypassPermissions', storage);
+  assert.equal(readConsoleMode(storage), 'plan');
+  storage.setItem(CONSOLE_MODE_KEY, 'dontAsk');
+  assert.equal(readConsoleMode(storage), 'manual');
+});
+
+test('plegado/ampliado de la consola: por defecto plegada', () => {
+  const storage = fakeStorage();
+  assert.equal(readConsoleOpen(storage), false);
+  writeConsoleOpen(true, storage);
+  assert.equal(readConsoleOpen(storage), true);
+  assert.equal(readConsoleOpen(null), false);
+  assert.doesNotThrow(() => writeConsoleOpen(true, null));
+  assert.equal(readConsoleMode(null), 'manual');
 });

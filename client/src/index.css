@@ -512,7 +512,7 @@ body { -webkit-font-smoothing: none; }
 .toasts {
   position: fixed;
   right: 16px;
-  bottom: 16px;
+  bottom: calc(var(--dock-h, 0px) + 16px);
   z-index: 50;
   display: flex;
   flex-direction: column;
@@ -574,6 +574,233 @@ body { -webkit-font-smoothing: none; }
   to { width: 0; }
 }
 
+/* ---------- Consola de prompts (dock inferior) ---------- */
+.console {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px 10px;
+  background: #101224;
+  border-top: 3px solid #000;
+  box-shadow: inset 0 2px 0 var(--line);
+  font-size: 14px;
+}
+/* Ampliada: ~40 % de la altura; el layout del canvas se encoge y el ResizeObserver reescala. */
+.console.is-open { flex: 0 0 40%; min-height: 0; }
+
+.console-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+.console-title { font-weight: bold; color: var(--accent); }
+.console-status { color: var(--muted); }
+.console-status.is-ready { color: var(--qa); }
+.console-status.is-busy { color: var(--cyan); }
+.console-status.is-busy::after { content: ' ▮'; animation: blink 0.9s steps(2) infinite; }
+.console-status.is-ask { color: var(--accent); }
+.console-status.is-offline { color: var(--muted); }
+.console-status.is-readonly { color: var(--docs); }
+.console-waiting { margin: 0; font-style: italic; color: var(--muted); }
+.console-tools { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+.console-btn { font-size: 11px; padding: 4px 10px; box-shadow: 2px 2px 0 #000; }
+.console-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Indicador de modo: el color de borde y punto cambia con el modo. */
+.mode-wrap { position: relative; }
+.mode-btn {
+  --mode: var(--cyan);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 1px;
+  padding: 4px 10px;
+  color: var(--mode);
+  background: #000;
+  border: 2px solid var(--mode);
+  box-shadow: 2px 2px 0 #000;
+  cursor: pointer;
+}
+.mode-btn:hover:not(:disabled) { background: #14162a; }
+.mode-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.mode-btn[data-mode="manual"] { --mode: var(--cyan); }
+.mode-btn[data-mode="acceptEdits"] { --mode: var(--accent); }
+.mode-btn[data-mode="plan"] { --mode: var(--qa); }
+.mode-btn[data-mode="auto"] { --mode: var(--red-text); }
+.mode-dot { width: 8px; height: 8px; background: var(--mode); box-shadow: 0 0 0 1px #000; }
+
+/* Menús de elección (modo y permisos). */
+.choice {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  background: var(--panel);
+  border: 2px solid #000;
+  box-shadow: 4px 4px 0 #000, inset 0 0 0 1px var(--line);
+}
+.mode-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 20;
+  min-width: 320px;
+}
+.choice-item {
+  display: grid;
+  grid-template-columns: 14px auto 1fr;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 8px;
+  font: inherit;
+  text-align: left;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.choice-item.is-active,
+.choice-item:hover { background: #2a3150; }
+.choice-cursor { color: var(--accent); visibility: hidden; }
+.choice-item.is-active .choice-cursor { visibility: visible; }
+.choice-label { font-weight: bold; letter-spacing: 1px; }
+.choice-hint { color: var(--muted); font-size: 12px; }
+.choice.is-inline { flex-direction: row; gap: 16px; width: fit-content; align-self: flex-start; padding: 6px 10px; }
+.choice.is-inline .choice-item { width: auto; grid-template-columns: 14px auto; }
+.choice-permission { box-shadow: 4px 4px 0 #000; }
+
+/* Cuadro de diálogo RPG: doble borde (exterior claro + línea interior), retrato a la izquierda. */
+.console-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.dialog {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 12px;
+  align-items: start;
+  padding: 10px 14px 12px;
+  background: #0b0d18;
+  border: 4px solid var(--text);
+  outline: 0;
+  box-shadow:
+    inset 0 0 0 2px #000,
+    inset 0 0 0 4px var(--line),
+    0 0 0 2px #000,
+    6px 6px 0 #000;
+  cursor: pointer;
+}
+.dialog:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.dialog.is-system { border-color: var(--muted); }
+.dialog-portrait {
+  width: 64px;
+  height: 64px;
+  display: block;
+  image-rendering: pixelated;
+  background: #1d2036;
+  border: 2px solid #000;
+  box-shadow: inset 0 0 0 2px var(--line);
+}
+.dialog-portrait.is-talking { animation: portrait-bob 0.34s steps(2) infinite; }
+@keyframes portrait-bob {
+  50% { transform: translateY(-2px); }
+}
+.dialog-body { min-width: 0; }
+.dialog-speaker {
+  margin: 0 0 2px;
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.dialog-text {
+  margin: 0;
+  padding-bottom: 6px;
+  white-space: pre-wrap;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.dialog-caret { color: var(--accent); animation: blink 0.8s steps(2) infinite; }
+.dialog-more {
+  position: absolute;
+  right: 10px;
+  bottom: 4px;
+  color: var(--accent);
+  animation: blink 0.8s steps(2) infinite;
+}
+
+/* Historial (ampliada). */
+.console-log {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 4px 10px;
+  overflow-y: auto;
+  list-style: none;
+  font-size: 13px;
+  line-height: 1.5;
+  background: #0b0d18;
+  border: 2px solid var(--line);
+}
+.console-log li { padding: 3px 0; border-bottom: 1px dotted #222740; overflow-wrap: anywhere; }
+.console-log-empty { color: var(--muted); font-style: italic; }
+.who { font-weight: bold; letter-spacing: 1px; font-size: 11px; }
+.who-claude { color: var(--accent); }
+.who-user { color: var(--cyan); }
+.who-system { color: var(--muted); }
+.msg-tool { color: var(--muted); font-style: italic; }
+.msg-ask { color: var(--red-text); }
+.msg-ask em { color: var(--text); font-style: normal; font-weight: bold; }
+
+/* Entrada de prompt. */
+.console-input {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+.console-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.console-textarea {
+  font: inherit;
+  line-height: 1.4;
+  resize: none;
+  min-height: 36px;
+  max-height: 160px;
+  padding: 6px 8px;
+  color: var(--text);
+  background: #000;
+  border: 2px solid var(--line);
+  overflow-y: auto;
+}
+.console-textarea:focus-visible { border-color: var(--accent); }
+.console-textarea:disabled { opacity: 0.55; }
+.console-send { font-size: 12px; padding: 6px 12px; }
+.console-send.is-stop { background: var(--red); border-color: var(--text); }
+.console-send.is-stop:hover { background: #ff5a62; }
+.console-send:disabled { opacity: 0.5; cursor: not-allowed; }
+.console-hint { grid-column: 1 / -1; margin: 0; font-size: 11px; color: var(--muted); }
+
+/* Solo para lectores de pantalla: texto que se anuncia pero no se ve. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* ---------- Responsive: en pantallas estrechas el panel baja bajo el canvas ---------- */
 @media (max-width: 860px) {
   :root { --bezel-chrome: 18px; }
@@ -586,6 +813,10 @@ body { -webkit-font-smoothing: none; }
   .log { max-height: 50vh; }
   .topbar-tools { margin-left: 0; }
   .day-segments { max-width: none; }
+  .console.is-open { flex: none; }
+  .console-log { flex: none; max-height: 40vh; }
+  .console-tools { margin-left: 0; }
+  .mode-menu { min-width: min(320px, 80vw); }
 }
 
 /* ---------- Accesibilidad: movimiento reducido ---------- */

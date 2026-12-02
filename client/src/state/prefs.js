@@ -1,4 +1,5 @@
 // Preferencias de la UI persistidas en localStorage. Nunca lanzan: si no hay storage, usan valores por defecto.
+import { CONSOLE_MODES } from './consoleStore.js';
 
 export const CRT_KEY = 'pixelcorp.crt';
 
@@ -25,5 +26,46 @@ export function writeCrtPref(on, storage = defaultStorage()) {
     storage?.setItem(CRT_KEY, on ? '1' : '0');
   } catch {
     // Storage lleno o bloqueado: la preferencia solo vive en memoria.
+  }
+}
+
+export const CONSOLE_MODE_KEY = 'pixelcorp.console.mode';
+export const CONSOLE_OPEN_KEY = 'pixelcorp.console.open';
+
+/** Modo de permisos preferido de la consola (por defecto, manual). */
+export function readConsoleMode(storage = defaultStorage()) {
+  try {
+    const value = storage?.getItem(CONSOLE_MODE_KEY);
+    return CONSOLE_MODES.includes(value) ? value : 'manual';
+  } catch {
+    return 'manual';
+  }
+}
+
+/** Guarda el modo preferido (ignora valores fuera de CONSOLE_MODES). */
+export function writeConsoleMode(mode, storage = defaultStorage()) {
+  if (!CONSOLE_MODES.includes(mode)) return;
+  try {
+    storage?.setItem(CONSOLE_MODE_KEY, mode);
+  } catch {
+    // Storage lleno o bloqueado: la preferencia solo vive en memoria.
+  }
+}
+
+/** Lee si la consola está ampliada (por defecto, plegada). */
+export function readConsoleOpen(storage = defaultStorage()) {
+  try {
+    return storage?.getItem(CONSOLE_OPEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Guarda si la consola está ampliada. */
+export function writeConsoleOpen(on, storage = defaultStorage()) {
+  try {
+    storage?.setItem(CONSOLE_OPEN_KEY, on ? '1' : '0');
+  } catch {
+    // Sin persistencia: solo en memoria.
   }
 }

@@ -26,7 +26,8 @@ El repo incluye además `sandbox/task-cli/`, una app de tareas independiente (ve
   - `POST /event` (JSON, límite 16 kb): valida; responde `202 { ok: true }` y hace broadcast del evento a los clientes WS abiertos. Si no es válido, `400 { ok: false, errors }`. JSON malformado o cuerpo demasiado grande devuelven error en JSON con su código (400/413).
   - `POST /usage` (mismo límite de cuerpo): valida con `validateUsage`; responde `202` y hace broadcast de `{ type: "usage", record }`, o `400` si no es válido. Idempotente: el acumulado se guarda por `sessionId|agentId|model` y sustituye al anterior. Se mantienen como máximo `maxUsageRecords` (1000) y se expulsa el menos reciente.
   - `GET /health` → `{ ok: true, clients: n }`.
-  - WS en la ruta `/ws`. Al conectar envía `{ type: "snapshot", agents: [...], usage: [...] }` con el último evento de cada `agentId` y el uso acumulado (Maps en memoria). Después, los eventos se envían en crudo y el uso como `{ type: "usage", record }`.
+  - WS en la ruta `/ws`. Al conectar envía `{ type: "snapshot", agents: [...], usage: [...], plan }` con el último evento de cada `agentId`, el uso acumulado (Maps en memoria) y el último plan (o `null`). Después, los eventos se envían en crudo, el uso como `{ type: "usage", record }` y el plan como `{ type: "plan", plan }`.
+  - `POST /plan` (JSON, límite 16 kb): valida con `validatePlan` (`server/src/planContract.js`) y responde `202 { ok: true }` o `400 { ok: false, errors }`. Guarda solo el último estado del plan (en memoria): un estado con `timestamp` anterior se ignora (202 igualmente) y los aceptados se difunden como `{ type: "plan", plan }`.
   - WS en la ruta `/console`: ver Hito 6.
   - Enrutado de upgrade manual por pathname. Cualquier otra ruta se cierra.
   - CORS a mano (`Access-Control-Allow-Origin: *`, métodos `GET, POST, OPTIONS`), sin dependencia `cors`.
@@ -34,6 +35,7 @@ El repo incluye además `sandbox/task-cli/`, una app de tareas independiente (ve
 - `server/src/console-entry.js`: fija `CONSOLE_ENABLED=1` y carga `index.js` (`npm run start:console`, sin `cross-env`).
 - `server/test/event-flow.test.js`: snapshot vacío inicial; `POST` válido → 202 y broadcast exacto; `timestamp` ausente → rellenado; evento inválido → 400 sin broadcast; JSON malformado → 400; un cliente nuevo recibe el snapshot con los agentes; `GET /health`; dos tests de poda.
 - `server/test/usage-flow.test.js`: `POST /usage` → 202 y broadcast `{ type: "usage", record }`; sustitución por clave en el snapshot; payloads inválidos → 400; `timestamp` ausente → rellenado; límite `maxUsageRecords` con expulsión del más antiguo.
+- `server/test/plan-flow.test.js`: snapshot con `plan: null`; `POST /plan` válido → 202 y broadcast `{ type: "plan" }`; un estado más antiguo se ignora; una sola ventana y claves extra descartadas; el snapshot trae el último plan; `timestamp` ausente → rellenado; casos inválidos → 400.
 - `server/test/console.test.js`: consola con `query` falso (sin red ni tokens). Ver Hito 6.
 
 **Poda** (`pruneAgents`): se ejecuta cada 60 s (timer `unref`) y al conectar un cliente WS. Nunca elimina `pm`. Mide con `receivedAt` (hora de recepción en el servidor, no el `timestamp` del evento):
@@ -50,8 +52,8 @@ El repo incluye además `sandbox/task-cli/`, una app de tareas independiente (ve
 
 **Archivos**
 - `client/src/contract.js`: copia del validador del servidor (duplicada a propósito, para que los hitos sigan siendo independientes).
-- `client/src/sources/wsSource.js`: `connectWs({ url, onEvent, onSnapshot, onUsage, onStatus })` → `close()`. Conecta a `ws://localhost:3001/ws` (`DEFAULT_WS_URL`, fija en código), distingue `snapshot` (con `usage`, si falta se entrega `[]`), `usage` y eventos, y reconecta con backoff: 500 ms, duplicando hasta 10 s.
-- `client/src/sources/mockSource.js`: `simulateDay({ speed, onEvent, onUsage, onEnd })` → `cancel()`. Guion de 30 s (`DAY_DURATION_S`): PM `working` → dos devs `working` (y una instancia extra, `dev-beta#a1b2`, que entra a mitad de jornada) → QA `reviewing` → `dev-alpha` `error` y reintento → Docs → todos `done` → todos `idle`. Si hay `onUsage`, cada ~1,5 s emite el consumo acumulado simulado de los agentes activos (sesión `mock`, modelo por tipo: `claude-sonnet-5-5` para `pm-main` y `dev-alpha`, `claude-haiku-5-5` para el resto).
+- `client/src/sources/wsSource.js`: `connectWs({ url, onEvent, onSnapshot, onUsage, onPlan, onStatus })` → `close()`. Conecta a `ws://localhost:3001/ws` (`DEFAULT_WS_URL`, fija en código), distingue `snapshot` (`onSnapshot(agents, usage, plan)`; si falta `usage` se entrega `[]` y si falta `plan`, `null`), `usage`, `plan` y eventos, y reconecta con backoff: 500 ms, duplicando hasta 10 s.
+- `client/src/sources/mockSource.js`: `simulateDay({ speed, onEvent, onUsage, onPlan, onEnd })` → `cancel()`. Guion de 30 s (`DAY_DURATION_S`): PM `working` → dos devs `working` (y una instancia extra, `dev-beta#a1b2`, que entra a mitad de jornada) → QA `reviewing` → `dev-alpha` `error` y reintento → Docs → todos `done` → todos `idle`. Si hay `onUsage`, cada ~1,5 s emite el consumo acumulado simulado de los agentes activos (sesión `mock`, modelo por tipo: `claude-sonnet-5-5` para `pm-main` y `dev-alpha`, `claude-haiku-5-5` para el resto). Con `onPlan` emite también un guion de plan: la sesión sube del 12 % al 86 %, cruzando el 80 %.
 - `client/src/sources/consoleSource.js`: `connectConsole({ url, onMessage, onStatus })` → `{ send(msg) → boolean, close() }`. Por defecto `ws://localhost:3001/console`. Reconecta con el mismo backoff que `wsSource`. `send` devuelve `false` si no hay socket abierto.
 - `client/src/sources/consoleMock.js`: `createConsoleMock({ onMessage, onStatus, mode })` con la misma interfaz. Lo usa App durante «Simular jornada». Ver Hito 6.
 - `client/src/state/usageStore.js`: reducers puros sobre `Map<sessionId|agentId|model, record>`: `applyUsage`, `applyUsageSnapshot` (sustituye el estado) y `aggregate(state, estimateCost)` → totales, `byDepartment` y `byAgent`, ordenados por tokens. `cost` es null si ningún modelo tiene precio; `costPartial` marca que algún modelo no lo tiene.
@@ -62,10 +64,11 @@ El repo incluye además `sandbox/task-cli/`, una app de tareas independiente (ve
   - `applyEvents(state, events, now)`: fusiona (la usa el snapshot mientras hay simulación).
   - `applySnapshot(prev, events, now)`: sustituye el estado; conserva `since` si el estado no cambia.
   - `pruneStale(state, now, ttlMs, ghostMs)`: poda en el cliente (nunca `pm`).
-- `client/src/state/prefs.js`: preferencias en `localStorage`, sin lanzar si no hay storage. Claves: `pixelcorp.crt` (`'1'`/`'0'`, por defecto apagado), `pixelcorp.panel.tab` (`office` | `tokens`, por defecto `office`), `pixelcorp.console.mode` (por defecto `manual`) y `pixelcorp.console.open` (por defecto plegada).
+- `client/src/state/prefs.js`: preferencias en `localStorage`, sin lanzar si no hay storage. Claves: `pixelcorp.crt` (`'1'`/`'0'`, por defecto apagado), `pixelcorp.panel.tab` (`office` | `tokens` | `plan`, por defecto `office`), `pixelcorp.console.mode` (por defecto `manual`) y `pixelcorp.console.open` (por defecto plegada).
+- `client/src/state/planStore.js`: estado puro del plan. `applyPlan(prev, plan)` ignora los más antiguos; `describeWindow(win, now)` devuelve porcentaje y nivel (`ok` < 80, `warn` 80–99, `over` ≥ 100), y si `resetsAt` ya pasó, porcentaje `null`; `crossings(prev, next)` devuelve los avisos de subida (un aviso por subida dentro del mismo periodo); `formatDuration(ms)`.
 - `client/src/canvas/`: ver los apartados siguientes.
 - `client/src/components/`: `Stage.jsx` y `useCamera.js` (cámara), `NamesContext.js` y `AgentName.jsx` (Hito 5), y los componentes de DOM del Hito 5 y la consola del Hito 6.
-- `client/src/App.jsx`: estado React (agentes, uso de tokens, log de 200 eventos, WS online/offline, escala, selección, toasts, pestaña del panel, estado de la consola y cámara), escalado entero con `ResizeObserver` (descuenta `--bezel-chrome`), botón «Simular jornada» / «Detener simulación», y la composición de componentes de los hitos 4 a 6. Pasa a `startRenderer` funciones que leen refs, no estado de React, para no re-renderizar en cada frame.
+- `client/src/App.jsx`: estado React (agentes, uso de tokens, plan, log de 200 eventos, WS online/offline, escala, selección, toasts, pestaña del panel, estado de la consola y cámara), escalado entero con `ResizeObserver` (descuenta `--bezel-chrome`), botón «Simular jornada» / «Detener simulación», y la composición de componentes de los hitos 4 a 6. Guarda el último plan y avisa al subir a `warn` (80 %, «Plan al 80 %») o a `over` (100 %, «Límite alcanzado»); los avisos salen solo en cambios en vivo o con el mock, no al cargar el snapshot, y al terminar la simulación se restaura el plan real. Pasa a `startRenderer` funciones que leen refs, no estado de React, para no re-renderizar en cada frame.
 
 ### Layout de la oficina (`canvas/office.js`)
 
@@ -184,7 +187,10 @@ Sin `positions`, todos se consideran en su puesto. Un agente con `place` distint
 | `Stop` | — | `pm-main` / `pm` / `idle` / «Esperando instrucciones» |
 
 - El detalle de `PreToolUse` es `file_path`, `command`, `pattern`, `path` o `description` de `tool_input`, en ese orden. Si no hay ninguno, solo se muestra el nombre de la herramienta. Todo el texto se normaliza y se trunca a 120 caracteres.
-- `.claude/hooks/telemetry.js` (sin dependencias): lee el JSON del hook por stdin, lo traduce con `buildEvent(input, now)` y hace `POST` a `PIXEL_CORP_TELEMETRY_URL` (por defecto `http://127.0.0.1:3001/event`) con timeout de 500 ms. Siempre termina con `exit 0` y sin salida. Exporta `buildEvent`, `AGENT_DEPARTMENTS` e `instanceId`. Si `hook_event_name` no es uno de los anteriores, no emite nada.
+
+**Statusline** (clave `statusLine` de `.claude/settings.json`; no es un hook). Ejecuta `.claude/hooks/statusline.js` (sin dependencias): lee `rate_limits` del JSON de Claude Code, imprime una línea corta y hace `POST` del plan a `/plan`. La URL sale de `PIXEL_CORP_PLAN_URL`, o de `PIXEL_CORP_TELEMETRY_URL` con `/event` → `/plan`, o es `http://127.0.0.1:3001/plan`. Timeout de 300 ms y `exit 0` siempre. Tests en `.claude/hooks/statusline.test.js`. Es la única excepción a la telemetría por Hooks, y no emite eventos de agente.
+
+- `.claude/hooks/telemetry.js` (sin dependencias): lee el JSON del hook por stdin, lo traduce con `buildEvent(input, now)` y hace `POST` a `PIXEL_CORP_TELEMETRY_URL` (por defecto `http://127.0.0.1:3001/event`) con timeout de 500 ms (vía `.claude/hooks/http.js`, compartido con la statusline). Siempre termina con `exit 0` y sin salida. Exporta `buildEvent`, `AGENT_DEPARTMENTS` e `instanceId`. Si `hook_event_name` no es uno de los anteriores, no emite nada.
 - Mapa `AGENT_DEPARTMENTS` (`.claude/hooks/shared.js`): `dev-alpha` → engineering, `dev-beta` → engineering, `qa-1` → qa, `review-1` → qa, `docs-1` → docs. Cualquier otro `agent_type` (p. ej. `Explore`) no emite nada.
 - `agentId`: `<agent_type>#<últimos 4 alfanuméricos de agent_id>` (p. ej. `dev-beta#be82`). Sin `agent_id`, se usa solo `agent_type`. El PM usa `pm-main`.
 - `.claude/hooks/telemetry.test.js` (`node --test .claude/hooks/`): servidor HTTP falso y comprobación de cada hook; instancias paralelas con ids distintos; payload sin `agent_id`; agentes ajenos sin emisión; JSON inválido; servidor apagado (exit 0 en menos de 1 s); servidor que no responde (corte por timeout). Además valida cada evento con `validateEvent` del servidor.
@@ -278,6 +284,8 @@ Sin `positions`, todos se consideran en su puesto. Un agente con `place` distint
 - `AgentDetail.jsx`: departamento, estado, tarea, tiempo en estado y las últimas 5 tareas distintas del log (`recentTasks`).
 - `ActivityLog.jsx`: log con chips de filtro por departamento. Agrupa eventos consecutivos del mismo agente, resalta errores y muestra el origen (`ws` o `mock`).
 - `Toasts.jsx`: avisos de error (`role="alert"`) y «¡Sprint cerrado!» al pasar todos los agentes no-pm a `done`. Se cierran a los 5 s y se muestran como máximo 4.
+- `PanelTabs.jsx`: pestañas del panel lateral «Oficina» y «Uso» (patrón WAI-ARIA, ←/→, Home/End). Los paneles siguen montados (`hidden`). La pestaña elegida se guarda en `state/prefs.js`.
+- `PlanUsagePanel.jsx`: ventanas «Sesión (5 h)» y «Semanal» con porcentaje, barra (`role="meter"`), nivel `ok`/`warn`/`over` y «Se reinicia en …» con la hora. Tick de 1 s. Sin datos, muestra un mensaje de espera.
 - `PanelWindow.jsx`: contenedor de ventana estilo pixel.
 - `PanelTabs.jsx`: pestañas WAI-ARIA del panel lateral, «Oficina» y «Tokens». Ambos paneles siguen montados (el inactivo va con `hidden`). Teclado: ←/→ con vuelta, Home/End. La pestaña se guarda en `localStorage` (`pixelcorp.panel.tab`).
 - `TokensPanel.jsx`: total de tokens y coste estimado (KPIs), desglose entrada/salida/caché, barras por departamento y lista por agente con sus modelos. Los costes parciales (algún modelo sin precio) se marcan con `*`. Muestra siempre la nota de que el coste es estimado y no refleja planes de suscripción.
@@ -385,6 +393,7 @@ Detalle completo (sintaxis de captura, comandos, API, códigos de error y limita
 - **Servidor**: el estado de los agentes, el uso de tokens y el historial de la consola viven en memoria; al reiniciar se pierden. El uso se limita a 1000 registros.
 - **Consola**: cada prompt consume tokens de la cuenta de Claude. Solo local: escucha en `127.0.0.1` y solo acepta orígenes listados. El cliente se conecta a `ws://localhost:3001/console`; con la consola activa, `localhost` debe llegar a la IPv4 de loopback (comprobado en Windows con Node 20 y el navegador, que prueban ::1 y 127.0.0.1; con Node 18 puede fallar, por eso el hook usa `127.0.0.1`). Si el consumo llega por los hooks, no está verificado de extremo a extremo (ver Hito 3).
 - **Uso de tokens**: el coste en USD es una estimación con la tabla de `client/src/state/pricing.js` (precios de API de referencia, revisables a mano). No refleja planes de suscripción. Solo se registra el uso de sesiones con los hooks activos; un transcript de más de 50 MB no se cuenta. Un modelo sin precio no suma coste; si otros modelos sí lo tienen, el total se marca como parcial.
+- **Plan**: solo hay datos con suscripción Pro, Max o Ultra y tras la primera respuesta de una sesión. El último estado vive en memoria (se pierde al reiniciar el servidor y no caduca). La única vía documentada es la statusline. Tras reiniciarse una ventana (`resetsAt` pasado), se muestra «Reiniciado, esperando datos» hasta el siguiente estado.
 - **Hook**: nunca emite `error`. Los eventos `error` solo llegan desde el mock o desde un `POST` manual.
 - **Sufijo de 4 caracteres**: dos instancias del mismo tipo con los mismos últimos 4 alfanuméricos se fusionan en un único agente.
 - **Nombres**: el roster tiene 3 nombres por tipo de subagente y 1 para `pm-main` (CLAUDE). Cuando se agotan, se generan «BRUNO2», «BRUNO3»… (poco legibles). El resumen (Hito 4) usa los nombres de rol de `friendlyName`, no los nombres fijos; el log, las tarjetas y el detalle usan `AgentName`.
@@ -404,14 +413,14 @@ Detalle completo (sintaxis de captura, comandos, API, códigos de error y limita
 Comandos actuales (desde la raíz del repo):
 
 ```bash
-cd server && npm test                # node --test test/ (event-flow, usage-flow, console)
+cd server && npm test                # node --test test/ (event-flow, usage-flow, plan-flow, console)
 cd server && npm start               # puente en PORT (3001 por defecto)
 cd server && npm run start:console   # igual, con la consola activa (127.0.0.1; ejecuta herramientas locales)
 cd client && npm test                # node --test src/ (tests puros: canvas, lounge, office, agentNames, cámara, consoleStore, consoleAsk, mock...)
 cd client && npm run build           # vite build
 cd client && npm run dev             # servidor de desarrollo de Vite
 cd client && npm run preview         # sirve el build
-node --test .claude/hooks/           # telemetry.test.js, usage.test.js
+node --test .claude/hooks/           # telemetry.test.js, usage.test.js, statusline.test.js
 node --test sandbox/task-cli/        # parse, cli y server de task-cli
 ```
 

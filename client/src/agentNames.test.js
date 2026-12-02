@@ -10,6 +10,8 @@ test('cada tipo recibe siempre el primer nombre de su roster', () => {
   assert.deepEqual([...n.values()], ['CLAUDE', 'ALBA', 'BRUNO', 'QUINO', 'DIANA']);
   // La instancia termina y llega otra del mismo tipo: vuelve a llamarse igual.
   assert.equal(r.sync(map('dev-beta#ffff')).get('dev-beta#ffff'), 'BRUNO');
+  // El revisor de código también tiene nombre fijo.
+  assert.equal(createNameRegistry().sync(map('review-1#r7')).get('review-1#r7'), 'ROSA');
 });
 
 test('instancias concurrentes del mismo tipo tienen nombres distintos', () => {

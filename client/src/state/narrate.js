@@ -8,6 +8,7 @@ const NAMES = {
   'dev-alpha': 'el dev backend',
   'dev-beta': 'el dev frontend',
   'qa-1': 'QA',
+  'review-1': 'el revisor',
   'docs-1': 'Docs',
 };
 

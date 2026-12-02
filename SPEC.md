@@ -168,6 +168,7 @@ Sin `positions`, todos se consideran en su puesto. Un agente con `place` distint
 | `dev-alpha.md` | engineering (backend, `server/`) | `sonnet` | Read, Write, Edit, Bash, Glob, Grep |
 | `dev-beta.md` | engineering (frontend y utilidades, `client/`) | `haiku` | Read, Write, Edit, Bash, Glob, Grep |
 | `qa-1.md` | qa (revisa y ejecuta, no edita) | `haiku` | Read, Bash, Glob, Grep |
+| `review-1.md` | qa (revisión de código: busca fallos reales y los verifica, no edita) | `opus` | Read, Bash, Glob, Grep |
 | `docs-1.md` | docs | `haiku` | Read, Write, Edit, Glob |
 
 `pm-main` es el orquestador principal y no tiene fichero en `.claude/agents/`. Los prompts no mencionan telemetría ni HTTP.
@@ -184,7 +185,7 @@ Sin `positions`, todos se consideran en su puesto. Un agente con `place` distint
 
 - El detalle de `PreToolUse` es `file_path`, `command`, `pattern`, `path` o `description` de `tool_input`, en ese orden. Si no hay ninguno, solo se muestra el nombre de la herramienta. Todo el texto se normaliza y se trunca a 120 caracteres.
 - `.claude/hooks/telemetry.js` (sin dependencias): lee el JSON del hook por stdin, lo traduce con `buildEvent(input, now)` y hace `POST` a `PIXEL_CORP_TELEMETRY_URL` (por defecto `http://127.0.0.1:3001/event`) con timeout de 500 ms. Siempre termina con `exit 0` y sin salida. Exporta `buildEvent`, `AGENT_DEPARTMENTS` e `instanceId`. Si `hook_event_name` no es uno de los anteriores, no emite nada.
-- Mapa `AGENT_DEPARTMENTS` (`.claude/hooks/shared.js`): `dev-alpha` → engineering, `dev-beta` → engineering, `qa-1` → qa, `docs-1` → docs. Cualquier otro `agent_type` (p. ej. `Explore`) no emite nada.
+- Mapa `AGENT_DEPARTMENTS` (`.claude/hooks/shared.js`): `dev-alpha` → engineering, `dev-beta` → engineering, `qa-1` → qa, `review-1` → qa, `docs-1` → docs. Cualquier otro `agent_type` (p. ej. `Explore`) no emite nada.
 - `agentId`: `<agent_type>#<últimos 4 alfanuméricos de agent_id>` (p. ej. `dev-beta#be82`). Sin `agent_id`, se usa solo `agent_type`. El PM usa `pm-main`.
 - `.claude/hooks/telemetry.test.js` (`node --test .claude/hooks/`): servidor HTTP falso y comprobación de cada hook; instancias paralelas con ids distintos; payload sin `agent_id`; agentes ajenos sin emisión; JSON inválido; servidor apagado (exit 0 en menos de 1 s); servidor que no responde (corte por timeout). Además valida cada evento con `validateEvent` del servidor.
 - `.claude/hooks/usage.js` (sin dependencias, usa `shared.js`): `buildUsageRecords(input, now)` suma los tokens del transcript JSONL y devuelve un registro por modelo. `SubagentStop` lee `agent_transcript_path` (agentId de la instancia). `Stop` lee `transcript_path` y solo cuenta `pm-main`, excluyendo sidechains (los subagentes ya cuentan en su `SubagentStop`). Solo cuenta entradas `assistant` con `message.usage`, deduplicadas por `message.id` (gana la última), e ignora modelos vacíos o `<synthetic>`. Transcripts de más de 50 MB o ilegibles no producen registros.
@@ -215,7 +216,7 @@ Sin `positions`, todos se consideran en su puesto. Un agente con `place` distint
 - `summary.js` también exporta `relativeTime` («hace 5 s», formato corto), que `summarize` no usa.
 
 **Helpers de lenguaje natural** (`client/src/state/narrate.js`, puro, sin DOM ni dependencias)
-- `friendlyName(agentId, countByType)`: nombres de rol (`pm-main` → «el PM», `dev-alpha` → «el dev backend», `dev-beta` → «el dev frontend», `qa-1` → «QA», `docs-1` → «Docs»). Los tipos desconocidos usan su propio nombre. Si hay varias instancias del mismo tipo, añade el sufijo: «el dev frontend (be82)». Usa `splitAgentId`.
+- `friendlyName(agentId, countByType)`: nombres de rol (`pm-main` → «el PM», `dev-alpha` → «el dev backend», `dev-beta` → «el dev frontend», `qa-1` → «QA», `review-1` → «el revisor», `docs-1` → «Docs»). Los tipos desconocidos usan su propio nombre. Si hay varias instancias del mismo tipo, añade el sufijo: «el dev frontend (be82)». Usa `splitAgentId`.
 - `humanizeTask(task)`: traduce `"<Herramienta>: <detalle>"` del hook a gerundio. Quita el prefijo `reintento:` y traduce el resto.
   - `Edit`, `MultiEdit`, `Write` → «editando <archivo>» (solo el nombre del archivo); `Read` → «leyendo <archivo>»; `NotebookEdit` → «editando un notebook»; `LS` → «revisando una carpeta»; `Grep` → «buscando «…»»; `Glob` → «buscando archivos»; `Agent`/`Task` → «delegando: …»; `WebFetch`/`WebSearch` → «consultando la web»; `TodoWrite`, `ToolSearch`, `ExitPlanMode`, `EnterPlanMode` → «organizando el trabajo»; `mcp__*` → «usando una integración».
   - `Bash` se clasifica por segmentos (separados por `&&`, `||`, `;` o `|`, ignorando `cd …`): tests → «pasando los tests»; build → «compilando»; `git commit` → «guardando cambios»; otro `git` → «revisando el historial»; `curl` → «probando la API»; `npm install`/`i`/`ci` → «instalando dependencias»; resto → «ejecutando un comando».
@@ -258,6 +259,7 @@ Sin `positions`, todos se consideran en su puesto. Un agente con `place` distint
   - `dev-alpha` → ALBA, ANDRES, ADA.
   - `dev-beta` → BRUNO, BERTA, BLAS.
   - `qa-1` → QUINO, QUELA, KIKO.
+  - `review-1` → ROSA, RAUL, RITA.
   - `docs-1` → DIANA, DARIO, DORA.
 - Registro persistente (`createNameRegistry`, memoizado por identidad del Map): cada instancia conserva su nombre mientras esté en el Map; una nueva recibe el primer nombre libre de su tipo. Al desaparecer, el nombre queda libre. Si el roster se agota: «BRUNO2», «BRUNO3»… Tipos desconocidos → `shortLabel` en mayúsculas.
 - `agentNames(agents)` devuelve el Map de nombres. `nameOf(agents, agentId)` devuelve el nombre de un agente concreto; si no está en el Map, el que tendría él solo (sin liberar los nombres de los demás).

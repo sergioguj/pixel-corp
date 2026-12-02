@@ -313,14 +313,14 @@ export default function App() {
   const updateAsk = useCallback((ask) => dispatchConsole({ type: '@askUpdate', ask }), []);
 
   const answerQuestion = useCallback((id, answers) => {
-    if (consoleStateRef.current.role === readonly) return;
-    consoleRef.current?.send({ type: answer, id, answers });
+    if (consoleStateRef.current.role === 'readonly') return;
+    consoleRef.current?.send({ type: 'answer', id, answers });
     dispatchConsole({ type: '@askDone', id, answer: answerSummary(answers) });
   }, []);
 
   // Cancelar una pregunta se envía como denegación del permiso (allow:false).
   const cancelQuestion = useCallback((id) => {
-    if (consoleStateRef.current.role === readonly) return;
+    if (consoleStateRef.current.role === 'readonly') return;
     consoleRef.current?.send({ type: 'permission', id, allow: false });
     dispatchConsole({ type: '@askDone', id, answer: 'cancelada' });
   }, []);

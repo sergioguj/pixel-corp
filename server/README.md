@@ -94,7 +94,7 @@ El coste en USD no lo calcula el servidor: el cliente lo estima con `client/src/
 
 ## Consola de prompts
 
-Dock inferior con estilo de cuadro de diálogo retro para escribir prompts a Claude Code, cambiar el modo de permisos y aprobar o denegar herramientas (SÍ/NO). Está desactivada por defecto.
+Dock inferior con estilo de cuadro de diálogo retro para escribir prompts a Claude Code. CLAUDE responde en el diálogo, pide permiso para usar herramientas, hace preguntas y propone planes, y se puede cambiar el modo de permisos. Está desactivada por defecto.
 
 ### Activarla
 
@@ -110,6 +110,33 @@ Equivale a `$env:CONSOLE_ENABLED="1"; npm start`. Variables opcionales:
 
 Con la consola activa el servidor escucha solo en `127.0.0.1`. Si no está activada, la consola muestra "desactivada" y no admite comandos. En modo simulación del cliente funciona un mock que no consume tokens.
 
+### Diálogo
+
+- **Texto en streaming**: la respuesta se escribe letra a letra mientras llega. El texto final sustituye al acumulado.
+- **Cola de diálogo**: cada mensaje de CLAUDE o del sistema es un beat que se muestra en orden. Un prompt nuevo descarta los beats pendientes del turno anterior.
+- **Avance**: `Enter` con el campo vacío pasa página o beat; fuera del campo también `Espacio` y `→`. Mantener `Enter` o `Espacio` acelera la escritura. `Esc` salta al último mensaje.
+- **Avance automático**: con la página completa y algo detrás, pasa sola a los 10 s. Una barra bajo el texto muestra la cuenta atrás. Se pausa con el ratón encima o mientras hay una petición pendiente.
+- **Markdown**: el diálogo muestra texto plano y resume los bloques de código (`[código: 12 líneas · ver historial]`). El historial (`▲ Ampliar`) muestra el markdown completo.
+- **Herramientas**: cada herramienta se narra, p. ej. `▸ CLAUDE está pasando los tests…` en el historial y `Leyendo App.jsx…` en la línea de estado sobre el campo. Al terminar bien el turno aparece `✔ Turno completado` unos segundos.
+
+### Peticiones
+
+- **Permiso**: se pregunta en lenguaje natural ("Quiero ejecutar `npm test`. ¿Me dejas?") con un menú SÍ/NO. El cursor cae en NO.
+- **Preguntas**: se muestran como menú. Selección única: `Enter` elige. Selección múltiple: `Espacio` marca y `Enter` confirma. "Otro…" permite escribir una respuesta libre. Con varias preguntas se responden en orden (1/3, 2/3…). `Esc` pide confirmar la cancelación, que deniega la pregunta.
+- **Plan**: CLAUDE pregunta si lo ejecuta y muestra el plan. Puedes aprobarlo eligiendo el modo de ejecución (EDITAR, MANUAL o AUTO, que pasa a ser el modo actual) o pedir cambios con un comentario opcional.
+- **Caducidad**: sin respuesta en 5 minutos, la petición se deniega.
+
+### Memoria y conversación
+
+- **MEMORIA**: barra con el contexto usado frente al máximo de la ventana del modelo. Verde por debajo del 50 %, amarilla entre el 50 y el 70 %, roja por encima del 70 %. Solo aparece si el servidor conoce el máximo.
+- Al pasar del 70 %, CLAUDE propone compactar con un menú SÍ/NO. Lo propone una vez por cada cruce del umbral.
+- **Compactar**: envía `/compact` para resumir lo hablado y liberar memoria sin perder el hilo de la tarea. Si la sesión no lo admite, el servidor responde con un error. No está disponible mientras CLAUDE trabaja.
+- **Nueva misión**: empieza una conversación limpia, sin historial ni memoria previa. Úsalo para una feature nueva.
+
+### Oficina
+
+CLAUDE (agente `pm` llamado CLAUDE) muestra un bocadillo con la primera frase de lo que dice o con la herramienta en curso. Al terminar cada turno correcto da un salto, suelta confeti y muestra un ✔ durante unos 2 s.
+
 ### Modos de permisos
 
 | Modo | Comportamiento |
@@ -124,22 +151,24 @@ Los modos `bypassPermissions` y `dontAsk` no se exponen. La preferencia de modo 
 ### Atajos
 
 - `` ` `` muestra u oculta el dock (si el foco no está en un campo de texto).
-- `Enter` envía; `Shift+Enter` añade una línea.
+- `Enter` envía; `Shift+Enter` añade una línea. Con el campo vacío, pasa el diálogo.
+- `Espacio` y `→` pasan el diálogo (fuera de campos y menús).
 - `Shift+Tab` cambia el modo de permisos.
-- `Esc` cierra el menú abierto; en una petición de permiso equivale a NO.
+- `Esc` cierra el menú abierto; con el menú de permiso enfocado equivale a NO; en una pregunta pide confirmar la cancelación; fuera de menús salta al último mensaje.
 - `■ Parar` interrumpe el turno en curso (visible mientras CLAUDE trabaja).
-- `Nueva` inicia una conversación nueva.
+- `Compactar` y `Nueva misión` están en la barra de la consola (ver "Memoria y conversación").
 
 ### Arquitectura
 
 - El cliente se conecta a `ws://localhost:3001/console`. El servidor solo acepta el upgrade si el `Origin` está permitido (en otro caso, 403).
 - Un único cliente controla la consola: el primero conectado. Los demás reciben los mensajes en modo solo lectura.
 - `server/src/consoleSession.js` mantiene una sesión con `@anthropic-ai/claude-agent-sdk`, con `cwd` en la raíz del repositorio. Así se cargan los hooks del proyecto.
+- Mensajes del servidor: `hello`, `busy`, `context`, `sayStart`/`sayDelta`/`say` (texto), `tool`, `ask`, `question`, `planReview`, `askResolved`, `mode`, `turnEnd` y `error`. Los de cliente: `prompt`, `mode`, `interrupt`, `permission`, `answer`, `planDecision`, `compact` y `reset`.
 - La telemetría de la oficina sigue llegando por los hooks, igual que sin la consola.
 
 ### Seguridad y coste
 
 - La consola ejecuta herramientas en tu máquina, con tus permisos de usuario.
 - Solo acepta orígenes locales y escucha en `127.0.0.1`.
-- Una petición de permiso sin respuesta se deniega a los 5 minutos.
+- Una petición de permiso, pregunta o plan sin respuesta se deniega a los 5 minutos.
 - Cada prompt consume tokens de tu cuenta de Claude.

@@ -148,7 +148,7 @@ export function createServer({
     // Sin listener, un error del socket (p. ej. maxPayload excedido) sería excepción no capturada.
     ws.on('error', () => {}); // ws cierra con 1009 por sí mismo
     if (!session) {
-      sendTo(ws, { type: 'hello', enabled: false, role: 'readonly', mode: 'manual', busy: false, sessionId: null, history: [] });
+      sendTo(ws, { type: 'hello', enabled: false, role: 'readonly', mode: 'manual', busy: false, sessionId: null, context: null, history: [] });
       ws.on('message', () => sendTo(ws, { type: 'error', message: 'Consola deshabilitada' }));
       return;
     }

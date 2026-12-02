@@ -13,7 +13,7 @@ function runHook(payload, url) {
   return new Promise((resolve) => {
     const started = Date.now();
     const child = spawn(process.execPath, [SCRIPT], {
-      env: { ...process.env, PIXEL_CORP_TELEMETRY_URL: url },
+      env: { ...process.env, PIXEL_CORP_TELEMETRY_URL: url, PIXEL_CORP_USAGE_URL: '' },
     });
     let out = '';
     child.stdout.on('data', (c) => (out += c));
@@ -173,5 +173,39 @@ test('servidor que no responde -> corta por timeout (~500 ms) y sale con 0', asy
   } finally {
     hanging.closeAllConnections();
     await new Promise((r) => hanging.close(r));
+  }
+});
+
+test('SubagentStop con transcript -> envía evento a /event y uso a /usage', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-'));
+  const file = path.join(dir, 'sub.jsonl');
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ type: 'assistant', message: { id: 'm1', model: 'haiku', usage: { input_tokens: 3, output_tokens: 4 } } }),
+  );
+  const srv = await fakeServer();
+  try {
+    const payload = {
+      ...base, hook_event_name: 'SubagentStop', agent_id: 'a4', agent_type: 'docs-1', agent_transcript_path: file,
+    };
+    const { code, out } = await runHook(payload, srv.url);
+    assert.equal(code, 0);
+    assert.equal(out, '');
+    assert.equal(srv.received.length, 2);
+    const ev = srv.received.find((r) => r.url === '/event');
+    const us = srv.received.find((r) => r.url === '/usage');
+    assert.equal(ev.body.status, 'done');
+    assert.equal(us.body.agentId, 'docs-1#a4');
+    assert.equal(us.body.model, 'haiku');
+    assert.equal(us.body.input, 3);
+
+    // El registro debe pasar el validador real del servidor.
+    const { validateUsage } = await import('../../server/src/usageContract.js');
+    assert.equal(validateUsage(us.body).ok, true);
+  } finally {
+    await srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

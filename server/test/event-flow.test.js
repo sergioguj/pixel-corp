@@ -73,7 +73,7 @@ test('al conectar se recibe un snapshot vacío', async () => {
   first = connect();
   await first.opened;
   const msg = await first.next();
-  assert.deepEqual(msg, { type: 'snapshot', agents: [], usage: [] });
+  assert.deepEqual(msg, { type: 'snapshot', agents: [], usage: [], plan: null });
 });
 
 test('POST /event válido -> 202 y broadcast exacto por WebSocket', async () => {

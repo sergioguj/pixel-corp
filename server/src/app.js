@@ -3,6 +3,7 @@ import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import { validateEvent } from './contract.js';
 import { validateUsage } from './usageContract.js';
+import { validatePlan } from './planContract.js';
 
 /**
  * Crea el puente de telemetría (HTTP + WebSocket en /ws).
@@ -34,6 +35,8 @@ export function createServer({
   const agents = new Map();
   // `${sessionId}|${agentId}|${model}` -> registro de uso (acumulado; se sustituye, no se suma).
   const usage = new Map();
+  // Último estado de límites del plan (varias sesiones informan de la misma cuenta).
+  let plan = null;
 
   /**
    * Nunca poda pm. Elimina done/idle con más de agentTtlMs sin eventos y, como red de
@@ -89,6 +92,19 @@ export function createServer({
     usage.set(key, r);
     while (usage.size > maxUsageRecords) usage.delete(usage.keys().next().value);
     broadcast(JSON.stringify({ type: 'usage', record: r }));
+    res.status(202).json({ ok: true });
+  });
+
+  app.post('/plan', (req, res) => {
+    const result = validatePlan(req.body);
+    if (!result.ok) {
+      return res.status(400).json({ ok: false, errors: result.errors });
+    }
+    // Un estado más antiguo que el guardado se ignora (202 igualmente).
+    if (!plan || result.plan.timestamp >= plan.timestamp) {
+      plan = result.plan;
+      broadcast(JSON.stringify({ type: 'plan', plan }));
+    }
     res.status(202).json({ ok: true });
   });
 
@@ -174,7 +190,7 @@ export function createServer({
 
   wss.on('connection', (socket) => {
     pruneAgents();
-    socket.send(JSON.stringify({ type: 'snapshot', agents: [...agents.values()].map((a) => a.event), usage: [...usage.values()] }));
+    socket.send(JSON.stringify({ type: 'snapshot', agents: [...agents.values()].map((a) => a.event), usage: [...usage.values()], plan }));
   });
 
   function broadcast(message) {

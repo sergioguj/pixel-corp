@@ -7,10 +7,17 @@ import { createConsoleMock } from './sources/consoleMock.js';
 import { startRenderer } from './canvas/renderer.js';
 import { pickAgent } from './canvas/picking.js';
 import { WIDTH, HEIGHT } from './canvas/office.js';
-import { validateEvent } from './contract.js';
+import { validateEvent, validateUsage } from './contract.js';
 import { countStatuses } from './state/summary.js';
 import { isSprintDone } from './state/history.js';
 import { initialConsoleState, reduceConsole } from './state/consoleStore.js';
+import {
+  createUsageState,
+  applyUsage,
+  applyUsageSnapshot,
+  aggregate,
+} from './state/usageStore.js';
+import { estimateCost } from './state/pricing.js';
 import {
   readCrtPref,
   writeCrtPref,
@@ -18,6 +25,8 @@ import {
   writeConsoleMode,
   readConsoleOpen,
   writeConsoleOpen,
+  readPanelTab,
+  writePanelTab,
 } from './state/prefs.js';
 import Header from './components/Header.jsx';
 import ConsoleDock from './components/console/ConsoleDock.jsx';
@@ -28,6 +37,8 @@ import AgentList from './components/AgentList.jsx';
 import AgentDetail from './components/AgentDetail.jsx';
 import ActivityLog from './components/ActivityLog.jsx';
 import Toasts from './components/Toasts.jsx';
+import PanelTabs from './components/PanelTabs.jsx';
+import TokensPanel from './components/TokensPanel.jsx';
 import { NamesContext } from './components/NamesContext.js';
 
 const MAX_LOG = 200;
@@ -36,6 +47,8 @@ const PRUNE_EVERY_MS = 30_000;
 
 export default function App() {
   const [agents, setAgents] = useState(createState);
+  const [usage, setUsage] = useState(createUsageState);
+  const [panelTab, setPanelTab] = useState(readPanelTab);
   const [log, setLog] = useState([]);
   const [online, setOnline] = useState(false);
   const [simulating, setSimulating] = useState(false);
@@ -104,18 +117,32 @@ export default function App() {
     }
   }, [pushToast]);
 
+  const ingestUsage = useCallback((record) => {
+    const result = validateUsage(record);
+    if (!result.ok) return;
+    setUsage((prev) => applyUsage(prev, result.record));
+  }, []);
+
   // WebSocket hacia el puente de telemetría.
   useEffect(
     () =>
       connectWs({
         onEvent: (ev) => ingest(ev, 'ws'),
         // El snapshot del servidor es la verdad; con una simulación local en curso se fusiona.
-        onSnapshot: (list) => setAgents((prev) => (
-          simulatingRef.current ? applyEvents(prev, list) : applySnapshot(prev, list)
-        )),
+        onSnapshot: (list, usageList) => {
+          setAgents((prev) => (
+            simulatingRef.current ? applyEvents(prev, list) : applySnapshot(prev, list)
+          ));
+          setUsage((prev) => (
+            simulatingRef.current
+              ? usageList.reduce((acc, rec) => applyUsage(acc, rec), prev)
+              : applyUsageSnapshot(prev, usageList)
+          ));
+        },
+        onUsage: ingestUsage,
         onStatus: setOnline,
       }),
-    [ingest],
+    [ingest, ingestUsage],
   );
 
   // Bucle de render del canvas (lee selección para resaltar al agente).
@@ -181,6 +208,12 @@ export default function App() {
   // Persistir el overlay CRT.
   useEffect(() => writeCrtPref(crt), [crt]);
 
+  // Persistir la pestaña del panel lateral.
+  useEffect(() => writePanelTab(panelTab), [panelTab]);
+
+  // Consumo de tokens agregado; solo se recalcula cuando cambia el estado de uso.
+  const usageSummary = useMemo(() => aggregate(usage, estimateCost), [usage]);
+
   useEffect(() => () => cancelSimRef.current?.(), []);
 
   const toggleSimulation = useCallback(() => {
@@ -194,12 +227,13 @@ export default function App() {
     cancelSimRef.current = simulateDay({
       speed: 1,
       onEvent: (ev) => ingest(ev, 'mock'),
+      onUsage: ingestUsage,
       onEnd: () => {
         cancelSimRef.current = null;
         setSimulating(false);
       },
     });
-  }, [simulating, ingest]);
+  }, [simulating, ingest, ingestUsage]);
 
   const toggleCrt = useCallback(() => setCrt((v) => !v), []);
   const selectAgent = useCallback((id) => setSelectedId(id), []);
@@ -329,17 +363,36 @@ export default function App() {
           />
 
           <aside className="panel">
-            <SummaryPanel agents={agents} log={log} />
-            <AgentList entries={agentEntries} selectedId={selected} onSelect={selectAgent} />
-            {selectedAgent && (
-              <AgentDetail
-                agentId={selected}
-                agent={selectedAgent}
-                log={log}
-                onClose={clearSelection}
-              />
-            )}
-            <ActivityLog log={log} />
+            <PanelTabs
+              value={panelTab}
+              onChange={setPanelTab}
+              tabs={[
+                {
+                  id: 'office',
+                  label: 'Oficina',
+                  content: (
+                    <>
+                      <SummaryPanel agents={agents} log={log} />
+                      <AgentList entries={agentEntries} selectedId={selected} onSelect={selectAgent} />
+                      {selectedAgent && (
+                        <AgentDetail
+                          agentId={selected}
+                          agent={selectedAgent}
+                          log={log}
+                          onClose={clearSelection}
+                        />
+                      )}
+                      <ActivityLog log={log} />
+                    </>
+                  ),
+                },
+                {
+                  id: 'tokens',
+                  label: 'Tokens',
+                  content: <TokensPanel summary={usageSummary} />,
+                },
+              ]}
+            />
           </aside>
         </main>
 

@@ -16,6 +16,7 @@ import {
   questionMenu,
   planAnswerLabel,
   OTHER_OPTION,
+  QUESTION_FALLBACK,
 } from './consoleStore.js';
 
 const apply = (state, ...msgs) => msgs.reduce((s, m) => applyConsoleMessage(s, m), state);
@@ -128,9 +129,32 @@ test('askResolved de una pregunta sin allow queda como resuelta', () => {
 });
 
 test('question sin preguntas válidas no deja petición pendiente', () => {
-  const state = applyConsoleMessage(initialConsoleState(), { type: 'question', id: 11, questions: [{ header: 'x' }] });
+  const state = applyConsoleMessage(initialConsoleState(), { type: 'question', id: 11, questions: [null, 'x', 3] });
   assert.equal(state.pendingAsk, null);
   assert.equal(state.messages[0].role, 'system');
+});
+
+test('question: una pregunta sin texto no se descarta: se muestra con texto por defecto', () => {
+  const state = apply(initialConsoleState(), { type: 'question', id: 13, questions: [{ header: 'x', options: [{ label: 'Sí' }] }] });
+  assert.equal(state.pendingAsk.kind, 'question');
+  assert.equal(currentDialog(state).text, QUESTION_FALLBACK);
+  assert.equal(currentDialog(state).interactive, 'question');
+});
+
+test('question: la clave de answers es el texto original (sin recortar); el diálogo muestra el recortado', () => {
+  const state = apply(initialConsoleState(), {
+    type: 'question',
+    id: 14,
+    questions: [{ question: '  ¿Qué revisamos?  ', options: [{ label: 'App' }] }],
+  });
+  assert.equal(currentDialog(state).text, '¿Qué revisamos?');
+  const step = chooseOption(state.pendingAsk, 'App');
+  assert.deepEqual(step.answers, { '  ¿Qué revisamos?  ': 'App' });
+});
+
+test('question: una pregunta con texto vacío responde con la clave original (cadena vacía)', () => {
+  const state = apply(initialConsoleState(), { type: 'question', id: 15, questions: [{ question: '  ', options: [{ label: 'Sí' }] }] });
+  assert.deepEqual(chooseOption(state.pendingAsk, 'Sí').answers, { '  ': 'Sí' });
 });
 
 test('cancelar una pregunta pide confirmación en el diálogo y "no" vuelve a la pregunta', () => {

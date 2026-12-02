@@ -4,6 +4,7 @@ import { connectWs } from './sources/wsSource.js';
 import { simulateDay } from './sources/mockSource.js';
 import { connectConsole } from './sources/consoleSource.js';
 import { createConsoleMock } from './sources/consoleMock.js';
+import { enqueueMode, cancelLastMode, consumeModeEcho, resolveHello } from './state/modeQueue.js';
 import { startRenderer } from './canvas/renderer.js';
 import { pickAgent } from './canvas/picking.js';
 import { WIDTH, HEIGHT } from './canvas/office.js';
@@ -16,6 +17,7 @@ import {
   speechOf,
   answerSummary,
   planAnswerLabel,
+  isConsoleMode,
 } from './state/consoleStore.js';
 import {
   createUsageState,
@@ -70,6 +72,8 @@ export default function App() {
   );
   const [consoleOpen, setConsoleOpen] = useState(readConsoleOpen);
   const consoleRef = useRef(null);
+  // Cambios de modo pedidos por esta pestaña y aún sin eco (cola FIFO). Cuando el eco vacía la cola, se persiste.
+  const pendingModesRef = useRef([]);
   // Estado visible para los manejadores (sin reconstruirlos): decide si una acción local tiene sentido.
   const consoleStateRef = useRef(consoleState);
   consoleStateRef.current = consoleState;
@@ -258,10 +262,24 @@ export default function App() {
     dispatchConsole({ type: '@reset', mode: readConsoleMode() });
     const handlers = {
       onMessage: (msg) => {
+        // El eco `mode` es la fuente de verdad (también llega tras un fallo, con el modo real).
+        // Solo persiste cuando vacía la cola de cambios pedidos por esta pestaña.
+        let syncPref = true;
+        if (msg.type === 'mode') {
+          const r = consumeModeEcho(pendingModesRef.current, msg.mode);
+          pendingModesRef.current = r.queue;
+          if (r.persist !== null) writeConsoleMode(r.persist);
+        } else if (msg.type === 'hello') {
+          // Un cambio pendiente cuando se cortó la conexión: el modo del hello manda y no se reenvía la preferencia.
+          const r = resolveHello(pendingModesRef.current, msg.mode);
+          pendingModesRef.current = r.queue;
+          if (r.persist !== null) writeConsoleMode(r.persist);
+          syncPref = r.syncPref;
+        }
         dispatchConsole(msg);
         // La preferencia de modo guardada manda sobre el modo con el que arranca el servidor.
         // Un cliente en solo lectura no cambia el modo del servidor.
-        if (msg.type === 'hello' && msg.enabled === true && msg.role !== 'readonly'
+        if (msg.type === 'hello' && syncPref && msg.enabled === true && msg.role !== 'readonly'
           && msg.mode !== readConsoleMode()) {
           consoleRef.current?.send({ type: 'mode', mode: readConsoleMode() });
         }
@@ -300,10 +318,14 @@ export default function App() {
   }, []);
 
   const setConsoleMode = useCallback((mode) => {
-    if (consoleStateRef.current.role === 'readonly') return;
-    writeConsoleMode(mode);
+    if (consoleStateRef.current.role === 'readonly' || !isConsoleMode(mode)) return;
+    // Encolado antes de enviar: un eco síncrono (mock) debe encontrarlo ya en la cola.
+    pendingModesRef.current = enqueueMode(pendingModesRef.current, mode);
     dispatchConsole({ type: '@mode', mode });
-    consoleRef.current?.send({ type: 'mode', mode });
+    if (!consoleRef.current?.send({ type: 'mode', mode })) {
+      pendingModesRef.current = cancelLastMode(pendingModesRef.current);
+      dispatchConsole({ type: '@modeFailed' });
+    }
   }, []);
 
   const answerPermission = useCallback((id, allow) => {
@@ -333,11 +355,16 @@ export default function App() {
     const msg = { type: 'planDecision', id, approve };
     if (approve && mode) msg.mode = mode;
     if (!approve && feedback) msg.feedback = feedback;
-    consoleRef.current?.send(msg);
-    if (approve && mode) {
-      // El modo elegido al aprobar pasa a ser la preferencia, como si se hubiera cambiado en el menú.
-      writeConsoleMode(mode);
+    const modeChosen = approve && isConsoleMode(mode);
+    if (modeChosen) {
+      // El modo elegido al aprobar queda pendiente hasta el eco del servidor (que es quien lo persiste).
+      pendingModesRef.current = enqueueMode(pendingModesRef.current, mode);
       dispatchConsole({ type: '@mode', mode });
+    }
+    const sent = consoleRef.current?.send(msg) === true;
+    if (modeChosen && !sent) {
+      pendingModesRef.current = cancelLastMode(pendingModesRef.current);
+      dispatchConsole({ type: '@modeFailed' });
     }
     dispatchConsole({ type: '@askDone', id, answer: planAnswerLabel(approve, mode, feedback) });
   }, []);

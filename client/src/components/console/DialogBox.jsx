@@ -99,9 +99,12 @@ export default function DialogBox({
     return () => clearTimeout(id);
   }, [typing, shown, pageText.length, speedRef]);
 
+  // Se avisa al completarse la última página y también cuando llega el manejador con la página ya completa
+  // (p. ej. una pestaña en solo lectura que pasa a activa: onDone es undefined mientras tanto).
+  const canReportDone = typeof onDone === 'function';
   useEffect(() => {
-    if (lastDone) onDoneRef.current?.();
-  }, [lastDone]);
+    if (lastDone && canReportDone) onDoneRef.current?.();
+  }, [lastDone, canReportDone]);
 
   // Cuenta atrás del auto-avance: se acumula solo mientras corre (pausa = el tiempo se congela).
   useEffect(() => {

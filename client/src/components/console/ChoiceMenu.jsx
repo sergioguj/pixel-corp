@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { activationGate, blocksKeyUp, blocksKeyboardClick } from './choiceGate.js';
 
 /**
  * Menú de elección estilo RPG: cursor ▶ en la opción activa.
@@ -31,18 +32,41 @@ export default function ChoiceMenu({
   const itemRefs = useRef([]);
   const count = options.length;
   const hasSelection = selected !== undefined;
+  // Desarmado hasta una pulsación nueva o un keyup tras montar: una tecla que ya estaba pulsada no elige.
+  const armedRef = useRef(false);
 
   useEffect(() => {
     if (autoFocus) itemRefs.current[startIndex]?.focus();
     // Solo al montar: el foco entra en la opción inicial una vez (dependencias: solo autoFocus).
   }, [autoFocus]);
 
+  // Cualquier keyup tras montar arma el menú (también si el foco no está dentro del menú).
+  useEffect(() => {
+    const arm = () => {
+      armedRef.current = true;
+    };
+    window.addEventListener('keyup', arm);
+    return () => window.removeEventListener('keyup', arm);
+  }, []);
+
   const focusItem = (index) => {
     setActive(index);
     itemRefs.current[index]?.focus();
   };
 
+  const onKeyUp = (e) => {
+    // Va antes que el listener de window (burbujeo): el keyup de una tecla antigua no dispara el clic.
+    if (blocksKeyUp({ key: e.key, armed: armedRef.current })) e.preventDefault();
+  };
+
   const onKeyDown = (e) => {
+    const gate = activationGate({ key: e.key, repeat: e.repeat, armed: armedRef.current });
+    if (gate.arm) armedRef.current = true;
+    if (!gate.pass) {
+      // Repetición de Enter/Espacio: no elige, no marca y no genera clic nativo.
+      e.preventDefault();
+      return;
+    }
     switch (e.key) {
       case 'ArrowDown':
       case 'ArrowRight':
@@ -88,6 +112,7 @@ export default function ChoiceMenu({
 
   // Con ratón, en multiselección el clic marca. Las pulsaciones de teclado (detail 0) las gestiona onKeyDown.
   const onItemClick = (option, e) => {
+    if (blocksKeyboardClick({ detail: e.detail, armed: armedRef.current })) return;
     if (!multi) {
       onChoose(option.value);
       return;
@@ -103,6 +128,7 @@ export default function ChoiceMenu({
       aria-label={label}
       className={`choice${inline ? ' is-inline' : ''} ${className}`.trim()}
       onKeyDown={onKeyDown}
+      onKeyUp={onKeyUp}
     >
       {options.map((option, i) => {
         const isActive = i === active;

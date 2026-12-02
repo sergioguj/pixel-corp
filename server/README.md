@@ -57,6 +57,41 @@ Ejemplo de prueba manual:
 curl.exe -X POST http://localhost:3001/event -H "Content-Type: application/json" -d "{\"agentId\":\"qa-1#a1\",\"department\":\"qa\",\"status\":\"working\",\"task\":\"Pruebas\"}"
 ```
 
+## Uso de tokens
+
+`POST /usage` recibe el consumo acumulado de un agente por modelo. Lo envían los hooks `SubagentStop` y `Stop` (`.claude/hooks/usage.js`), no los prompts de los subagentes. Es un canal aparte: el contrato de eventos no cambia.
+
+Cuerpo JSON:
+
+```json
+{ "agentId": "dev-alpha#ab12", "department": "engineering", "sessionId": "s1", "model": "claude-sonnet-5-5", "input": 1200, "output": 3400, "cacheRead": 90000, "cacheWrite": 5000, "timestamp": 1767312000000 }
+```
+
+- `agentId`, `sessionId`, `model`: string no vacío.
+- `department`: `pm` | `engineering` | `qa` | `docs`.
+- `input`, `output`, `cacheRead`, `cacheWrite`: enteros >= 0 (tokens acumulados).
+- `timestamp`: número finito; si falta, el servidor usa la hora actual.
+
+**Idempotencia**: los valores son acumulados por `(sessionId, agentId, model)`. Un registro con la misma clave sustituye al anterior, no se suma. Reenviar el mismo dato no duplica el consumo.
+
+**Respuestas**: `202 { ok: true }` si es válido (y se retransmite por WS). `400 { ok: false, errors }` si algún campo no es válido o el JSON está malformado. `413` si el cuerpo supera 16 kB (mismo límite que `/event`).
+
+**Almacenamiento**: solo en memoria, con un máximo de 1000 registros. Al superarlo se expulsa el registro actualizado hace más tiempo. No se poda con los agentes y se pierde al reiniciar el servidor.
+
+**WebSocket `/ws`**:
+- Al conectar, el snapshot incluye `usage`: `{ "type": "snapshot", "agents": [...], "usage": [...] }`.
+- Cada registro aceptado se envía como `{ "type": "usage", "record": { ... } }`.
+
+Ejemplo de prueba manual:
+
+```powershell
+curl.exe -X POST http://localhost:3001/usage -H "Content-Type: application/json" -d "{\"agentId\":\"qa-1#a1\",\"department\":\"qa\",\"sessionId\":\"s1\",\"model\":\"claude-haiku-5-5\",\"input\":100,\"output\":50,\"cacheRead\":1000,\"cacheWrite\":200}"
+```
+
+**Hook**: `.claude/hooks/telemetry.js` envía los registros a `PIXEL_CORP_USAGE_URL` (opcional). Por defecto es la URL de `PIXEL_CORP_TELEMETRY_URL` con `/event` sustituido por `/usage` (`http://127.0.0.1:3001/usage`). `SubagentStop` lee `agent_transcript_path`; `Stop` lee `transcript_path` del PM, excluyendo las entradas de subagentes (que ya cuentan en su propio `SubagentStop`). El hook cuenta una vez cada `message.id` (gana la última entrada), genera un registro por modelo e ignora transcripts de más de 50 MB.
+
+El coste en USD no lo calcula el servidor: el cliente lo estima con `client/src/state/pricing.js`.
+
 ## Consola de prompts
 
 Dock inferior con estilo de cuadro de diálogo retro para escribir prompts a Claude Code, cambiar el modo de permisos y aprobar o denegar herramientas (SÍ/NO). Está desactivada por defecto.

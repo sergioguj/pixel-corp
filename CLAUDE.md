@@ -3,8 +3,8 @@
 Oficina virtual en estilo pixel art que monitoriza en tiempo real la actividad de subagentes de Claude Code divididos por departamentos.
 
 ## Stack y Estructura
-- `server/`: Puente de telemetría en Node.js (Express + `ws`) en el puerto `3001`. Recibe eventos vía `POST /event` y los retransmite por WebSocket. Consola de prompts opcional (`npm run start:console`, WS `/console`, Agent SDK; ver `server/README.md`).
-- `client/`: Interfaz web en React + Vite + HTML5 Canvas (`image-rendering: pixelated`). Incluye un modo de simulación (*mock*) para probar animaciones sin gastar tokens, y el dock de la consola de prompts (con mock propio en simulación). Tests puros con `npm test`.
+- `server/`: Puente de telemetría en Node.js (Express + `ws`) en el puerto `3001`. Recibe eventos vía `POST /event` y uso de tokens vía `POST /usage`, y los retransmite por WebSocket. Consola de prompts opcional (`npm run start:console`, WS `/console`, Agent SDK; ver `server/README.md`).
+- `client/`: Interfaz web en React + Vite + HTML5 Canvas (`image-rendering: pixelated`). Panel con pestañas «Oficina» y «Tokens» (consumo y coste estimado). Incluye un modo de simulación (*mock*) para probar animaciones sin gastar tokens, y el dock de la consola de prompts (con mock propio en simulación). Tests puros con `npm test`.
 - `.claude/agents/`: Definición de subagentes por departamento: `dev-alpha` (sonnet), `dev-beta` (haiku), `qa-1` (haiku), `docs-1` (haiku); `pm-main` es el orquestador principal. Cada instancia de subagente tiene su agentId `<tipo>#<sufijo>` (p. ej. `dev-beta#be82`).
 - `.claude/settings.json`: Hooks que ejecutan `.claude/hooks/telemetry.js`, que envía eventos HTTP al servidor de telemetría de forma determinista (test: `node --test .claude/hooks/`).
 - `sandbox/task-cli/`: App de tareas independiente (Node sin dependencias, con CLI, API y GUI). Ver su `README.md`.
@@ -12,6 +12,8 @@ Oficina virtual en estilo pixel art que monitoriza en tiempo real la actividad d
 ## Contrato de Eventos (JSON)
 Todos los eventos enviados a `POST /event` y por WebSocket deben seguir este formato:
 `{ "agentId": string, "department": "pm" | "engineering" | "qa" | "docs", "status": "idle" | "working" | "reviewing" | "done" | "error", "task": string, "timestamp": number }`
+
+El uso de tokens va por `POST /usage` (canal aparte; el contrato de eventos no cambia). Ver `server/README.md`.
 
 ## Convenciones
 - Código modular y sin dependencias innecesarias (evitar librerías pesadas si HTML5 Canvas nativo resuelve el problema).

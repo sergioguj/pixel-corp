@@ -19,13 +19,16 @@ El repo incluye además `sandbox/task-cli/`, una app de tareas independiente (ve
 **Archivos**
 - `server/package.json`: `"type": "module"`, scripts `start` (`node src/index.js`) y `test` (`node --test test/`).
 - `server/src/contract.js`: `validateEvent(obj)` → `{ ok: false, errors[] }` o `{ ok: true, event }`. Comprueba `agentId` (string no vacío), los enums `DEPARTMENTS` y `STATUSES`, `task` (string) y que `timestamp` sea finito. Si falta, usa `Date.now()`.
-- `server/src/app.js`: `createServer({ port = 3001, agentTtlMs, agentStaleMs })` → `Promise<{ app, httpServer, wss, port, close() }>`. Con `port: 0` obtiene un puerto libre (tests). Exporta `DEFAULT_AGENT_TTL_MS` (10 min) y `DEFAULT_AGENT_STALE_MS` (30 min).
+- `server/src/usageContract.js`: `validateUsage(obj)` → `{ ok: false, errors[] }` o `{ ok: true, record }`. Comprueba `agentId`, `sessionId` y `model` (strings no vacíos), `department`, los enteros >= 0 de `input`, `output`, `cacheRead` y `cacheWrite`, y `timestamp` (si falta, usa `Date.now()`).
+- `server/src/app.js`: `createServer({ port = 3001, agentTtlMs, agentStaleMs, maxUsageRecords = 1000 })` → `Promise<{ app, httpServer, wss, port, close() }>`. Con `port: 0` obtiene un puerto libre (tests). Exporta `DEFAULT_AGENT_TTL_MS` (10 min) y `DEFAULT_AGENT_STALE_MS` (30 min).
   - `POST /event` (JSON, límite 16 kb): valida; responde `202 { ok: true }` y hace broadcast del evento a los clientes WS abiertos. Si no es válido, `400 { ok: false, errors }`. JSON malformado o cuerpo demasiado grande devuelven error en JSON con su código (400/413).
+  - `POST /usage` (mismo límite de cuerpo): valida con `validateUsage`; responde `202` y hace broadcast de `{ type: "usage", record }`, o `400` si no es válido. Idempotente: el acumulado se guarda por `sessionId|agentId|model` y sustituye al anterior. Se mantienen como máximo `maxUsageRecords` (1000) y se expulsa el menos reciente.
   - `GET /health` → `{ ok: true, clients: n }`.
-  - WS en la ruta `/ws`. Al conectar envía `{ type: "snapshot", agents: [...] }` con el último evento de cada `agentId` (Map en memoria). Después, los eventos se envían en crudo.
+  - WS en la ruta `/ws`. Al conectar envía `{ type: "snapshot", agents: [...], usage: [...] }` con el último evento de cada `agentId` y el uso acumulado (Maps en memoria). Después, los eventos se envían en crudo y el uso como `{ type: "usage", record }`.
   - CORS a mano (`Access-Control-Allow-Origin: *`, métodos `GET, POST, OPTIONS`), sin dependencia `cors`.
 - `server/src/index.js`: escucha en `PORT` (por defecto 3001). Las variables `AGENT_TTL_MS` y `AGENT_STALE_MS` sustituyen los valores por defecto de la poda. Cierra el servidor con SIGINT/SIGTERM.
 - `server/test/event-flow.test.js`: snapshot vacío inicial; `POST` válido → 202 y broadcast exacto; `timestamp` ausente → rellenado; evento inválido → 400 sin broadcast; JSON malformado → 400; un cliente nuevo recibe el snapshot con los agentes; `GET /health`; dos tests de poda.
+- `server/test/usage-flow.test.js`: `POST /usage` → 202 y broadcast `{ type: "usage", record }`; sustitución por clave en el snapshot; payloads inválidos → 400; `timestamp` ausente → rellenado; límite `maxUsageRecords` con expulsión del más antiguo.
 
 **Poda** (`pruneAgents`): se ejecuta cada 60 s (timer `unref`) y al conectar un cliente WS. Nunca elimina `pm`. Mide con `receivedAt` (hora de recepción en el servidor, no el `timestamp` del evento):
 - `done` / `idle`: se eliminan tras `min(agentTtlMs, agentStaleMs)` sin eventos (10 min por defecto).
@@ -41,8 +44,11 @@ El repo incluye además `sandbox/task-cli/`, una app de tareas independiente (ve
 
 **Archivos**
 - `client/src/contract.js`: copia del validador del servidor (duplicada a propósito, para que los hitos sigan siendo independientes).
-- `client/src/sources/wsSource.js`: `connectWs({ url, onEvent, onSnapshot, onStatus })` → `close()`. Conecta a `ws://localhost:3001/ws` (`DEFAULT_WS_URL`, fija en código), distingue `snapshot` de eventos y reconecta con backoff: 500 ms, duplicando hasta 10 s.
-- `client/src/sources/mockSource.js`: `simulateDay({ speed, onEvent, onEnd })` → `cancel()`. Guion de 30 s (`DAY_DURATION_S`): PM `working` → dos devs `working` → QA `reviewing` → `dev-alpha` `error` y reintento → Docs → todos `done` → PM `idle`.
+- `client/src/sources/wsSource.js`: `connectWs({ url, onEvent, onSnapshot, onUsage, onStatus })` → `close()`. Conecta a `ws://localhost:3001/ws` (`DEFAULT_WS_URL`, fija en código), distingue `snapshot` (con `usage`, si falta se entrega `[]`), `usage` y eventos, y reconecta con backoff: 500 ms, duplicando hasta 10 s.
+- `client/src/sources/mockSource.js`: `simulateDay({ speed, onEvent, onUsage, onEnd })` → `cancel()`. Guion de 30 s (`DAY_DURATION_S`): PM `working` → dos devs `working` → QA `reviewing` → `dev-alpha` `error` y reintento → Docs → todos `done` → PM `idle`. Si hay `onUsage`, cada ~1,5 s emite el consumo acumulado simulado de los agentes activos (sesión `mock`, modelo por tipo).
+- `client/src/state/usageStore.js`: reducers puros sobre `Map<sessionId|agentId|model, record>`: `applyUsage`, `applyUsageSnapshot` (sustituye el estado) y `aggregate(state, estimateCost)` → totales, `byDepartment` y `byAgent`, ordenados por tokens. `cost` es null si ningún modelo tiene precio; `costPartial` marca que algún modelo no lo tiene.
+- `client/src/state/pricing.js`: tabla `PRICES` (USD por millón de tokens, editable) y `estimateCost(tokens, model)`. Coincide por prefijo de segmentos y gana la clave más larga. `cacheWrite` = 1,25 × input.
+- `client/src/state/usageFormat.js`: formato de tokens y coste para la UI.
 - `client/src/state/agentsStore.js`: reducers puros sobre `Map<agentId, { department, status, task, ts, since, lastSeen }>`:
   - `applyEvent(state, event, now)`: ignora eventos inválidos.
   - `applyEvents(state, events, now)`: fusiona (la usa el snapshot mientras hay simulación).
@@ -54,7 +60,7 @@ El repo incluye además `sandbox/task-cli/`, una app de tareas independiente (ve
   - `sprites.js`: personaje, escritorio, monitor, planta e iconos (`zzz`, check, `!`) como matrices de caracteres, rasterizados una vez y cacheados. Incluye la fuente 3×5. Sin archivos de imagen.
   - `office.js`: layout lógico de 320×180 en 4 zonas en cuadrícula 2×2 (PM | Ingeniería / QA | Docs), con 4 puestos por zona (`SEATS_PER_ZONE`). Los puestos se asignan en orden de llegada. Los agentes que no caben se cuentan como `overflow` y se muestran como «+N» en la zona.
   - `renderer.js`: `startRenderer(canvas, getAgents, getScale, getSelected)` → `stop()`, con bucle `requestAnimationFrame`. Animación según estado: `idle` (sentado, `zzz` y cabeza que se mueve), `working` (teclea y enciende el monitor), `reviewing` (monitor encendido y bocadillo con la tarea), `done` (check durante 4 s, salto y confeti), `error` (`!` parpadeante, chispas y humo).
-- `client/src/App.jsx`: estado React (agentes, log de 200 eventos, WS online/offline, escala, selección, toasts), escalado entero con `ResizeObserver` (descuenta `--bezel-chrome`), botón «Simular jornada» / «Detener simulación» y la composición de componentes del Hito 5.
+- `client/src/App.jsx`: estado React (agentes, uso de tokens, log de 200 eventos, WS online/offline, escala, selección, toasts, pestaña del panel), escalado entero con `ResizeObserver` (descuenta `--bezel-chrome`), botón «Simular jornada» / «Detener simulación» y la composición de componentes del Hito 5.
 
 ---
 
@@ -87,6 +93,9 @@ El detalle de `PreToolUse` es `file_path`, `command`, `pattern`, `path` o `descr
 - Mapa `AGENT_DEPARTMENTS`: `dev-alpha` → engineering, `dev-beta` → engineering, `qa-1` → qa, `docs-1` → docs. Cualquier otro `agent_type` (p. ej. `Explore`) no emite nada.
 - `agentId`: `<agent_type>#<últimos 4 alfanuméricos de agent_id>` (p. ej. `dev-beta#be82`). Sin `agent_id`, se usa solo `agent_type`. El PM usa `pm-main`.
 - `.claude/hooks/telemetry.test.js` (`node --test .claude/hooks/`): servidor HTTP falso y comprobación de cada hook; instancias paralelas con ids distintos; payload sin `agent_id`; agentes ajenos sin emisión; JSON inválido; servidor apagado (exit 0 en menos de 1 s); servidor que no responde (corte por timeout). Además valida cada evento con `validateEvent` del servidor.
+- `.claude/hooks/usage.js` (sin dependencias, usa `shared.js` con `AGENT_DEPARTMENTS` e `instanceId`): `buildUsageRecords(input, now)` suma los tokens del transcript JSONL y devuelve un registro por modelo. `SubagentStop` lee `agent_transcript_path` (agentId de la instancia). `Stop` lee `transcript_path` y solo cuenta `pm-main`, excluyendo sidechains (los subagentes ya cuentan en su `SubagentStop`). Solo cuenta entradas `assistant` con `message.usage`, deduplicadas por `message.id` (gana la última), e ignora modelos vacíos o `<synthetic>`. Transcripts de más de 50 MB o ilegibles no producen registros.
+- `telemetry.js` envía esos registros a `PIXEL_CORP_USAGE_URL` (por defecto, la de `PIXEL_CORP_TELEMETRY_URL` con `/event` → `/usage`). La consola de prompts no tiene canal de uso propio: su consumo llega por estos mismos hooks.
+- `.claude/hooks/usage.test.js` (`node --test .claude/hooks/`): dedupe, sidechains, transcripts corruptos y límite de tamaño.
 
 ---
 
@@ -163,6 +172,8 @@ El detalle de `PreToolUse` es `file_path`, `command`, `pattern`, `path` o `descr
 - `ActivityLog.jsx`: log con chips de filtro por departamento. Agrupa eventos consecutivos del mismo agente, resalta errores y muestra el origen (`ws` o `mock`).
 - `Toasts.jsx`: avisos de error (`role="alert"`) y «¡Sprint cerrado!» al pasar todos los agentes no-pm a `done`. Se cierran a los 5 s y se muestran como máximo 4.
 - `PanelWindow.jsx`: contenedor de ventana estilo pixel.
+- `PanelTabs.jsx`: pestañas WAI-ARIA del panel lateral, «Oficina» y «Tokens». Ambos paneles siguen montados (el inactivo va con `hidden`). Teclado: ←/→ con vuelta, Home/End. La pestaña se guarda en `localStorage`, clave `pixelcorp.panel.tab` (`office` | `tokens`, por defecto `office`), en `client/src/state/prefs.js`.
+- `TokensPanel.jsx`: total de tokens y coste estimado (KPIs), desglose entrada/salida/caché, barras por departamento y lista por agente con sus modelos. Los costes parciales (algún modelo sin precio) se marcan con `*`. Muestra siempre la nota de que el coste es estimado y no refleja planes de suscripción.
 - CRT: preferencia en `localStorage`, clave `pixelcorp.crt` (`'1'` / `'0'`, por defecto apagado). Lo gestiona `client/src/state/prefs.js`.
 - `client/src/state/history.js`: utilidades puras (`initials`, `formatElapsed`, `elapsedFraction`, `formatClock`, `recentTasks`, `filterLog`, `markContinuations`, `isSprintDone`, `progressSegments`).
 - App poda el store cada 30 s con `pruneStale`.
@@ -189,7 +200,8 @@ Detalle completo (sintaxis de captura, comandos, API, códigos de error y limita
 
 ## Limitaciones conocidas
 
-- **Servidor**: el estado de los agentes vive en memoria; al reiniciar se pierde.
+- **Servidor**: el estado de los agentes y el uso de tokens viven en memoria; al reiniciar se pierden. El uso se limita a 1000 registros.
+- **Uso de tokens**: el coste en USD es una estimación con la tabla de `client/src/state/pricing.js` (precios de API de referencia, revisables a mano). No refleja planes de suscripción. Solo se registra el uso de sesiones con los hooks activos; un transcript de más de 50 MB no se cuenta. Un modelo sin precio no suma coste; si otros modelos sí lo tienen, el total se marca como parcial.
 - **Hook**: nunca emite `error`. Los eventos `error` solo llegan desde el mock o desde un `POST` manual.
 - **Sufijo de 4 caracteres**: dos instancias del mismo tipo con los mismos últimos 4 alfanuméricos se fusionan en un único agente.
 - **Escalado**: el escalado entero se calcula en px CSS. Con un DPR no entero (125–150 %) los píxeles pueden verse desiguales.
@@ -206,13 +218,13 @@ Detalle completo (sintaxis de captura, comandos, API, códigos de error y limita
 Comandos actuales (desde la raíz del repo):
 
 ```bash
-cd server && npm test          # node --test test/ (event-flow.test.js)
+cd server && npm test          # node --test test/ (event-flow.test.js, usage-flow.test.js)
 cd server && npm start         # puente en PORT (3001 por defecto)
 cd client && npm test          # node --test src/ (tests puros)
 cd client && npm run build     # vite build
 cd client && npm run dev       # servidor de desarrollo de Vite
 cd client && npm run preview   # sirve el build
-node --test .claude/hooks/     # telemetry.test.js
+node --test .claude/hooks/     # telemetry.test.js, usage.test.js
 node --test sandbox/task-cli/  # parse, cli y server de task-cli
 ```
 

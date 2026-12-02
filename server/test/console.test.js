@@ -512,3 +512,149 @@ test('compact: error si /compact no está en slash_commands; context por fallbac
   c.send({ type: 'compact' });
   await c.waitFor((m) => m.type === 'error' && /compact/.test(m.message));
 });
+
+// --- robustez del streaming y del modo (sesión directa, query falso) ---
+const tick = async (pred, ms = 1500) => {
+  const t0 = Date.now();
+  while (!pred()) {
+    if (Date.now() - t0 > ms) throw new Error('timeout');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
+
+/** Cada query nuevo consume el siguiente guion (array de mensajes por prompt, o función); `end` termina la query. */
+function directSession(scripts, extra = {}) {
+  const out = [];
+  let n = 0;
+  const query = ({ prompt }) => Object.assign((async function* () {
+    const script = scripts[n++] ?? [];
+    for await (const _m of prompt) {
+      for (const item of script) {
+        if (item === 'throw') throw new Error('boom');
+        if (item === 'end') return;
+        yield item;
+      }
+    }
+  })(), { setPermissionMode: async () => {}, interrupt: async () => {}, close: () => {}, ...extra });
+  const session = createConsoleSession({ query, cwd: process.cwd(), onMessage: (m) => out.push(m) });
+  return { session, out };
+}
+const result = { type: 'result', subtype: 'success', is_error: false, session_id: 'sess-1' };
+
+for (const ending of ['end', 'throw']) {
+  test(`H3: fin de query (${ending}) tras content_block_stop y sin assistant no filtra el id al turno siguiente`, async () => {
+    const { session, out } = directSession([
+      [startEv(0), deltaEv(0, 'parcial'), stopEv(0), ending],
+      [startEv(0), deltaEv(0, 'segundo'), stopEv(0), assistant('segundo'), result],
+    ]);
+    await session.handle({ type: 'prompt', text: 'a' });
+    await tick(() => out.some((m) => m.type === 'busy' && m.busy === false));
+    const id1 = out.find((m) => m.type === 'sayStart').id;
+    // El beat abierto se cierra: say final con el texto acumulado y turnEnd ok:false.
+    assert.deepEqual(out.find((m) => m.type === 'say' && m.role === 'claude'), { type: 'say', role: 'claude', text: 'parcial', id: id1 });
+    assert.deepEqual(out.find((m) => m.type === 'turnEnd'), { type: 'turnEnd', ok: false });
+    await session.handle({ type: 'prompt', text: 'b' });
+    await tick(() => out.filter((m) => m.type === 'turnEnd').length === 2);
+    const id2 = out.filter((m) => m.type === 'sayStart')[1].id;
+    assert.notEqual(id1, id2);
+    const says = out.filter((m) => m.type === 'say' && m.role === 'claude');
+    assert.deepEqual(says[1], { type: 'say', role: 'claude', text: 'segundo', id: id2 });
+    session.close();
+  });
+}
+
+test('H4: emparejamiento robusto al orden (stop->assistant y assistant->stop) y con dos bloques de texto', async () => {
+  const twoBlocks = { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'uno' }, { type: 'tool_use', name: 'Read', input: {} }, { type: 'text', text: 'dos' }] } };
+  const orders = {
+    'stop->assistant': [startEv(0), deltaEv(0, 'uno'), stopEv(0), startEv(1), deltaEv(1, 'dos'), stopEv(1), twoBlocks, result],
+    'assistant->stop': [startEv(0), deltaEv(0, 'uno'), startEv(1), deltaEv(1, 'dos'), twoBlocks, stopEv(0), stopEv(1), result],
+  };
+  for (const [name, script] of Object.entries(orders)) {
+    const { session, out } = directSession([script]);
+    await session.handle({ type: 'prompt', text: 'x' });
+    await tick(() => out.some((m) => m.type === 'turnEnd'));
+    const starts = out.filter((m) => m.type === 'sayStart').map((m) => m.id);
+    const says = out.filter((m) => m.type === 'say' && m.role === 'claude');
+    assert.equal(starts.length, 2, name);
+    assert.deepEqual(says.map((m) => [m.text, m.id]), [['uno', starts[0]], ['dos', starts[1]]], name);
+    const deltas = out.filter((m) => m.type === 'sayDelta');
+    assert.deepEqual(deltas.map((d) => [d.id, d.text]), [[starts[0], 'uno'], [starts[1], 'dos']], name);
+    // Los deltas de cada bloque salen antes de su say final.
+    assert.ok(out.indexOf(deltas[0]) < out.indexOf(says[0]) && out.indexOf(deltas[1]) < out.indexOf(says[1]), name);
+    session.close();
+  }
+});
+
+test('H4: si el texto acumulado no es prefijo del final, el say sale sin id', async () => {
+  const { session, out } = directSession([[startEv(0), deltaEv(0, 'otra cosa'), stopEv(0), assistant('texto distinto'), result]]);
+  await session.handle({ type: 'prompt', text: 'x' });
+  await tick(() => out.some((m) => m.type === 'turnEnd'));
+  assert.deepEqual(out.find((m) => m.type === 'say' && m.role === 'claude'), { type: 'say', role: 'claude', text: 'texto distinto' });
+});
+
+test('H5: si setPermissionMode falla se emite error y el modo vigente (mode y planDecision)', async () => {
+  let fail = false;
+  const { session, out } = directSession([[
+    { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', name: 'ExitPlanMode', input: {} }] } },
+  ]], { setPermissionMode: async () => { if (fail) throw new Error('nope'); } });
+  await session.handle({ type: 'prompt', text: 'x' }); // abre la query
+  await session.handle({ type: 'mode', mode: 'acceptEdits' });
+  assert.deepEqual(out.filter((m) => m.type === 'mode'), [{ type: 'mode', mode: 'acceptEdits' }]);
+  fail = true;
+  out.length = 0;
+  await session.handle({ type: 'mode', mode: 'plan' });
+  assert.ok(out.some((m) => m.type === 'error' && /No se pudo cambiar el modo/.test(m.message)));
+  assert.deepEqual(out.filter((m) => m.type === 'mode'), [{ type: 'mode', mode: 'acceptEdits' }]);
+  assert.equal(session.snapshot().mode, 'acceptEdits');
+  session.close();
+});
+
+test('H5: planDecision approve con mode válido y setPermissionMode fallando -> error, mode vigente y el plan se deniega', async () => {
+  // Comportamiento esperado: aprobar con el modo vigente no es seguro, así que el ExitPlanMode se deniega
+  // (allow:false), se emite error y se reenvía el modo vigente para que el cliente se resincronice.
+  let planResult;
+  const out = [];
+  const query = ({ prompt, options }) => Object.assign((async function* () {
+    for await (const _m of prompt) {
+      planResult = await options.canUseTool('ExitPlanMode', { plan: 'hacer X' }, { signal: new AbortController().signal });
+      yield result;
+    }
+  })(), { setPermissionMode: async () => { throw new Error('nope'); }, interrupt: async () => {}, close: () => {} });
+  const session = createConsoleSession({ query, cwd: process.cwd(), onMessage: (m) => out.push(m) });
+  await session.handle({ type: 'prompt', text: 'x' });
+  await tick(() => out.some((m) => m.type === 'planReview'));
+  const { id } = out.find((m) => m.type === 'planReview');
+  out.length = 0;
+  await session.handle({ type: 'planDecision', id, approve: true, mode: 'acceptEdits' });
+  const iErr = out.findIndex((m) => m.type === 'error' && /el plan no se ha ejecutado/.test(m.message));
+  const iMode = out.findIndex((m) => m.type === 'mode');
+  assert.ok(iErr >= 0 && iMode > iErr);
+  assert.deepEqual(out[iMode], { type: 'mode', mode: 'manual' });
+  assert.ok(out.some((m) => m.type === 'askResolved' && m.id === id && m.allow === false));
+  await tick(() => planResult);
+  assert.equal(planResult.behavior, 'deny');
+  assert.match(planResult.message, /sigue en modo plan/);
+  assert.equal(session.snapshot().mode, 'manual');
+  session.close();
+});
+
+test('orden: throw a mitad de stream -> sayStart, sayDelta, say(id), error, turnEnd', async () => {
+  const { session, out } = directSession([[startEv(0), deltaEv(0, 'a medias'), 'throw']]);
+  await session.handle({ type: 'prompt', text: 'x' });
+  await tick(() => out.some((m) => m.type === 'turnEnd'));
+  const seq = out.filter((m) => ['sayStart', 'sayDelta', 'error', 'turnEnd'].includes(m.type) || (m.type === 'say' && m.role === 'claude')).map((m) => m.type);
+  assert.deepEqual(seq, ['sayStart', 'sayDelta', 'say', 'error', 'turnEnd']);
+  const id = out.find((m) => m.type === 'sayStart').id;
+  assert.equal(out.find((m) => m.type === 'say' && m.role === 'claude').id, id);
+  session.close();
+});
+
+test('orden: los deltas del bloque 0 salen antes del sayStart del bloque 1', async () => {
+  const { session, out } = directSession([[startEv(0), deltaEv(0, 'uno'), startEv(1), deltaEv(1, 'dos'), stopEv(0), stopEv(1), result]]);
+  await session.handle({ type: 'prompt', text: 'x' });
+  await tick(() => out.some((m) => m.type === 'turnEnd'));
+  const [s0, s1] = out.filter((m) => m.type === 'sayStart');
+  const d0 = out.filter((m) => m.type === 'sayDelta' && m.id === s0.id);
+  assert.ok(d0.length && d0.every((d) => out.indexOf(d) < out.indexOf(s1)));
+  session.close();
+});

@@ -175,14 +175,17 @@ export function createConsoleSession({
   }
   const say = (role, text, id) => emit(id ? { type: 'say', role, text, id } : { type: 'say', role, text });
 
-  // Streaming de texto del asistente principal.
-  const streaming = new Map(); // índice de bloque -> { id, buf }
-  const streamedIds = []; // ids de bloques ya cerrados, pendientes de su `say` final (FIFO)
+  // Streaming de texto del asistente principal. `blocks` es la cola, en orden de content_block_start,
+  // de los bloques de texto aún sin su `say` final; el `assistant` los empareja por orden (no depende
+  // de que llegue antes o después el content_block_stop). `streaming` indexa por índice de bloque
+  // solo para encaminar los deltas.
+  const streaming = new Map(); // índice de bloque -> { id, buf, acc }
+  const blocks = []; // { id, buf (sin enviar), acc (texto acumulado) }
   let deltaTimer = null;
   function flushDeltas() {
     clearTimeout(deltaTimer);
     deltaTimer = null;
-    for (const b of streaming.values()) {
+    for (const b of blocks) {
       if (b.buf) {
         onMessage({ type: 'sayDelta', id: b.id, text: b.buf });
         b.buf = '';
@@ -193,20 +196,33 @@ export function createConsoleSession({
     clearTimeout(deltaTimer);
     deltaTimer = null;
     streaming.clear();
-    streamedIds.length = 0;
+    blocks.length = 0;
+  }
+  // Fin anormal de la query (sin `result`): cierra los beats abiertos con un say final del texto
+  // acumulado (mismo id que su sayStart) y, si había turno en curso, un turnEnd {ok:false}.
+  // Así el cliente cierra el beat y el id viejo no se reutiliza en el turno siguiente.
+  function closeDanglingStreams(errMsg) {
+    flushDeltas();
+    for (const b of blocks) if (b.acc.trim()) say('claude', b.acc, b.id);
+    resetStreaming();
+    if (errMsg) error(errMsg); // orden: say(id) -> error -> turnEnd
+    if (busy) emit({ type: 'turnEnd', ok: false });
   }
   function translateStream(msg) {
     if (msg.parent_tool_use_id != null) return;
     const ev = msg.event;
     if (!ev) return;
     if (ev.type === 'content_block_start' && ev.content_block?.type === 'text') {
-      const id = randomUUID();
-      streaming.set(ev.index, { id, buf: '' });
-      emit({ type: 'sayStart', id });
+      flushDeltas(); // los deltas pendientes del bloque anterior salen antes de este sayStart
+      const b = { id: randomUUID(), buf: '', acc: '' };
+      streaming.set(ev.index, b);
+      blocks.push(b);
+      emit({ type: 'sayStart', id: b.id });
     } else if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
       const b = streaming.get(ev.index);
       if (!b || !ev.delta.text) return;
       b.buf += ev.delta.text;
+      b.acc += ev.delta.text;
       if (!deltaTimer) {
         deltaTimer = setTimeout(flushDeltas, DELTA_THROTTLE_MS);
         deltaTimer.unref?.();
@@ -216,8 +232,16 @@ export function createConsoleSession({
       if (!b) return;
       flushDeltas();
       streaming.delete(ev.index);
-      streamedIds.push(b.id);
     }
+  }
+  // Id del siguiente stream pendiente para un bloque `text` final, o undefined si no casan.
+  function claimStreamId(text) {
+    flushDeltas();
+    const b = blocks.shift();
+    if (!b) return undefined;
+    for (const [k, v] of streaming) if (v === b) streaming.delete(k);
+    const t = String(text ?? '');
+    return t.startsWith(b.acc) || t.trim().startsWith(b.acc.trim()) ? b.id : undefined;
   }
   const error = (message) => emit({ type: 'error', message });
   function setBusy(v) {
@@ -297,10 +321,9 @@ export function createConsoleSession({
       if (!Array.isArray(content)) return;
       for (const block of content) {
         if (block.type === 'text' && !isSub) {
-          const id = streamedIds.shift();
+          const id = claimStreamId(block.text);
           if (block.text?.trim()) say('claude', block.text, id);
-        }
-        else if (block.type === 'tool_use') {
+        } else if (block.type === 'tool_use') {
           const { summary, detail } = summarizeTool(block.name, block.input, cwd);
           emit({ type: 'tool', name: block.name, input: summary, ...(detail ? { detail } : {}) });
         }
@@ -320,6 +343,7 @@ export function createConsoleSession({
   }
 
   async function pump(cur) {
+    let errMsg = null;
     try {
       for await (const msg of cur.q) {
         if (cur.gen !== gen) return;
@@ -327,9 +351,10 @@ export function createConsoleSession({
       }
     } catch (err) {
       if (cur.gen !== gen) return;
-      error(`Error de la sesión: ${err?.message ?? err}`);
+      errMsg = `Error de la sesión: ${err?.message ?? err}`;
     }
     if (cur.gen !== gen) return;
+    closeDanglingStreams(errMsg);
     // La query terminó por sí sola: la siguiente petición abrirá otra (con resume).
     current = null;
     denyAll('Sesión terminada');
@@ -396,7 +421,9 @@ export function createConsoleSession({
           try {
             await current.q.setPermissionMode(MODE_MAP[cmd.mode]);
           } catch (err) {
-            return error(`No se pudo cambiar el modo: ${err?.message ?? err}`);
+            error(`No se pudo cambiar el modo: ${err?.message ?? err}`);
+            onMessage({ type: 'mode', mode }); // resincroniza al cliente con el modo vigente
+            return;
           }
         }
         mode = cmd.mode;
@@ -434,19 +461,20 @@ export function createConsoleSession({
           return;
         }
         if (typeof cmd.mode === 'string' && PLAN_MODES.has(cmd.mode)) {
-          let ok = true;
           if (current) {
             try {
               await current.q.setPermissionMode(MODE_MAP[cmd.mode]);
             } catch (err) {
-              ok = false;
-              error(`No se pudo cambiar el modo: ${err?.message ?? err}`);
+              // Aprobar con el modo vigente no es seguro (p. ej. vigente auto y el usuario eligió manual):
+              // se deniega el ExitPlanMode y el cliente se resincroniza con el modo vigente.
+              error('No se pudo cambiar el modo; el plan no se ha ejecutado. Vuelve a intentarlo.');
+              onMessage({ type: 'mode', mode });
+              settle(cmd.id, false, 'No se pudo cambiar al modo elegido; sigue en modo plan y vuelve a pedir aprobación');
+              return;
             }
           }
-          if (ok) {
-            mode = cmd.mode;
-            onMessage({ type: 'mode', mode });
-          }
+          mode = cmd.mode;
+          onMessage({ type: 'mode', mode });
         }
         settle(cmd.id, true);
         return;

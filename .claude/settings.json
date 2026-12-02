@@ -1,4 +1,5 @@
 {
+  "statusLine": { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/statusline.js\" 2>/dev/null || echo \"Pixel Corp\"" },
   "hooks": {
     "UserPromptSubmit": [
       { "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/telemetry.js\"", "timeout": 5 }] }

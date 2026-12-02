@@ -1,7 +1,7 @@
 import { PALETTE } from './palette.js';
 import { makeCanvas } from './sprites.js';
 import { WALL_H, WIDTH, HEIGHT } from './office.js';
-import { DECOR, ZONE_ANCHORS } from './anchors.js';
+import { ZONE_ANCHORS } from './anchors.js';
 import { SKY_BANDS, sunFraction, clockAngles } from './sky.js';
 import { paintWindowFrame } from './decor.js';
 
@@ -36,7 +36,7 @@ function drawCloud(ctx, pattern, cx, cy, ix, iy, iw, ih, color) {
  */
 export function drawWindow(ctx, zone, t, sky, reduced) {
   paintWindowFrame(ctx, zone);
-  const W = ZONE_ANCHORS.window;
+  const W = ZONE_ANCHORS[zone.dept].window;
   const ix = zone.x + W.x + 1;
   const iy = zone.y + W.y + 1;
   const iw = W.w - 2;
@@ -85,7 +85,7 @@ export function drawWindow(ctx, zone, t, sky, reduced) {
 
 /** Reloj de pared con la hora local real. Dibujado por frame con las manecillas actuales. */
 export function drawWallClock(ctx, zone, hours, minutes) {
-  const C = ZONE_ANCHORS.clock;
+  const C = ZONE_ANCHORS[zone.dept].clock;
   const x = zone.x + C.x;
   const y = zone.y + C.y;
   const cx = x + 4;
@@ -117,7 +117,7 @@ export function drawWallClock(ctx, zone, hours, minutes) {
  * en esa zona; con reduced-motion parpadea más despacio.
  */
 export function drawAlarm(ctx, zone, t, active, reduced) {
-  const A = ZONE_ANCHORS.alarm;
+  const A = ZONE_ANCHORS[zone.dept].alarm;
   const x = zone.x + A.x;
   const y = zone.y + A.y;
   ctx.fillStyle = PALETTE.k;
@@ -143,8 +143,9 @@ export function drawAlarm(ctx, zone, t, active, reduced) {
  * Con reduced-motion se congelan en el patrón del instante 0.
  */
 export function paintRackLeds(ctx, zone, t, reduced) {
-  const x0 = zone.x + DECOR.rack.x;
-  const y0 = zone.y + DECOR.rack.y;
+  const D = ZONE_ANCHORS[zone.dept].decor;
+  const x0 = zone.x + D.x;
+  const y0 = zone.y + D.y;
   const time = reduced ? 0 : t;
   let k = 0;
   for (let u = 0; u < 5; u++) {

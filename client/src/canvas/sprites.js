@@ -22,10 +22,43 @@ const BODY_TAIL = [
   '..kkkkkkkkkkkk..',
 ];
 
+// Cuerpo de pie y en marcha: 9 filas de cabeza + 7 de cuerpo y piernas.
+const WALK_TORSO = [
+  '....kbbssbbk....',
+  '...kbbbbbbbbk...',
+  '...kbbbbbbbbk...',
+  '...kbbbbbbbbk...',
+  '...kkkkkkkkkk...',
+];
+
 export const CHARACTER = {
   sit: [...HEAD, '....kbbssbbk....', '...kbbbbbbbbk...', ...BODY_TAIL],
   typeA: [...HEAD, '....kbbssbbk.s..', '..skbbbbbbbbk...', ...BODY_TAIL],
   typeB: [...HEAD, '..s.kbbssbbk....', '...kbbbbbbbbks..', ...BODY_TAIL],
+  // Paso izquierdo / derecho (2 frames de andar).
+  walkA: [...HEAD, ...WALK_TORSO, '...kLLk..kLLk...', '..kkkk...kkkk...'],
+  walkB: [...HEAD, ...WALK_TORSO, '....kLLk.kLLk...', '....kkkk.kkkk...'],
+  // De pie (café): misma pose que walkB.
+  stand: [...HEAD, ...WALK_TORSO, '....kLLk.kLLk...', '....kkkk.kkkk...'],
+  // Tumbado de lado en el sofá, ojos cerrados (la cabeza queda a la izquierda).
+  sleep: [
+    '................',
+    '................',
+    '................',
+    '................',
+    '....kkkkkk......',
+    '...khhhhhhk.....',
+    '..khhhhhhhhk....',
+    '..khssssssshk...',
+    '..kskkkssssk....',
+    '..kssssssssk....',
+    '...kssssssk.....',
+    '...kbbbbbbbbbbk.',
+    '...kbbbbbbbbbbk.',
+    '...kkkkkkkkkkkk.',
+    '................',
+    '................',
+  ],
 };
 
 const DESK_W = 32;
@@ -104,6 +137,76 @@ export const SANTA_HAT = [
   '.........rrw....',
   '......rrrrr.....',
   '....kwwwwwwk....',
+];
+
+// Sala de descanso: muebles (esquina superior izquierda = origen de FURNITURE_SIZE en lounge.js).
+export const SOFA = [
+  'k'.repeat(32),
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'r'.repeat(15) + 'k' + 'r'.repeat(14) + 'k',
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'd'.repeat(30) + 'k',
+  'k'.repeat(32),
+];
+export const TABLE = [
+  '..' + 'k'.repeat(16) + '..',
+  '.k' + 'd'.repeat(16) + 'k.',
+  'k' + 'd'.repeat(18) + 'k',
+  'k' + 'D'.repeat(18) + 'k',
+  '.k' + 'D'.repeat(16) + 'k.',
+  '.........kk.........',
+  '.........kk.........',
+  '........kkkk........',
+  '.......kkkkkk.......',
+  '.......kkkkkk.......',
+];
+export const COUNTER = [
+  'k'.repeat(52),
+  'k' + 'l'.repeat(50) + 'k',
+  'k' + 'L'.repeat(50) + 'k',
+  'k' + 'D'.repeat(50) + 'k',
+  'k' + 'D'.repeat(50) + 'k',
+  'k' + 'D'.repeat(50) + 'k',
+  'k' + 'D'.repeat(50) + 'k',
+  'k' + 'D'.repeat(50) + 'k',
+  'k' + 'D'.repeat(50) + 'k',
+  'k'.repeat(52),
+];
+// Cafetera sobre la barra (8×8).
+export const MACHINE = [
+  'kkkkkkkk',
+  'kLLLLLLk',
+  'kLcLLcLk',
+  'kLLLLLLk',
+  'kkkkkkkk',
+  'kmmmmmmk',
+  'kmmmmmmk',
+  'kkkkkkkk',
+];
+export const ARMCHAIR = [
+  'k'.repeat(16),
+  ...Array.from({ length: 11 }, () => 'k' + 'o'.repeat(14) + 'k'),
+  'k' + 'D'.repeat(14) + 'k',
+  'k'.repeat(16),
+];
+// Objetos en la mano: taza (4×4) y libro (6×4).
+export const MUG = [
+  '.kk.',
+  'kwwk',
+  'kwwk',
+  'kkkk',
+];
+export const BOOK = [
+  'kkkkkk',
+  'krrrrk',
+  'kwwwwk',
+  'kkkkkk',
 ];
 
 export const ICONS = {

@@ -1,8 +1,13 @@
 import { PALETTE } from './palette.js';
-import { DECOR, ZONE_ANCHORS } from './anchors.js';
+import { ZONE_ANCHORS, DECOR_SIZE } from './anchors.js';
+import { DOORS, DOOR_W, WALL_H } from './office.js';
+import { LOUNGE_FURNITURE, FURNITURE_SIZE } from './lounge.js';
+import { SOFA, TABLE, COUNTER, MACHINE, ARMCHAIR, handle, spriteCanvas, textWidth, drawText } from './sprites.js';
 
 // Decoración estática de cada zona, dibujada una sola vez en el fondo.
-// Todo son rectángulos de PALETTE a 1 px lógico.
+// Todo son rectángulos de PALETTE a 1 px lógico, salvo los muebles de la sala (sprites).
+
+const TILE = 8;
 
 /** Sombra de 1 px bajo un objeto (opacidad suave). */
 export function shadow(ctx, x, y, w) {
@@ -12,8 +17,33 @@ export function shadow(ctx, x, y, w) {
   ctx.globalAlpha = 1;
 }
 
+/**
+ * Cascarón de una zona: suelo en damero bajo la franja de pared, pared con zócalo y rótulo.
+ * `rect` = { x, y, w, h } y `theme` = DEPARTMENT_THEME o LOUNGE_THEME.
+ */
+export function paintShell(ctx, rect, theme) {
+  const { x, y, w, h } = rect;
+  for (let ty = y + WALL_H; ty < y + h; ty += TILE) {
+    for (let tx = x; tx < x + w; tx += TILE) {
+      const even = ((tx - x) / TILE + (ty - y - WALL_H) / TILE) % 2 === 0;
+      ctx.fillStyle = even ? theme.floorA : theme.floorB;
+      ctx.fillRect(tx, ty, TILE, Math.min(TILE, y + h - ty));
+    }
+  }
+  ctx.fillStyle = theme.wall;
+  ctx.fillRect(x, y, w, WALL_H);
+  ctx.fillStyle = PALETTE.k;
+  ctx.fillRect(x, y + WALL_H - 1, w, 1);
+  const labelW = textWidth(theme.label);
+  ctx.fillStyle = PALETTE.k;
+  ctx.fillRect(x + 4, y + 2, labelW + 6, 9);
+  ctx.fillStyle = theme.shirt;
+  ctx.fillRect(x + 5, y + 3, labelW + 4, 7);
+  drawText(ctx, theme.label, x + 7, y + 4, PALETTE.w);
+}
+
 function paintWhiteboard(ctx, x, y) {
-  const { w, h } = DECOR.board;
+  const { w, h } = DECOR_SIZE.board;
   ctx.fillStyle = PALETTE.l;
   ctx.fillRect(x, y, w, h);
   ctx.fillStyle = PALETTE.w;
@@ -54,7 +84,7 @@ function paintBug(ctx, x, y) {
 }
 
 function paintBugBoard(ctx, x, y) {
-  const { w, h } = DECOR.bugboard;
+  const { w, h } = DECOR_SIZE.bugboard;
   ctx.fillStyle = PALETTE.D;
   ctx.fillRect(x, y, w, h);
   ctx.fillStyle = PALETTE.d;
@@ -81,7 +111,7 @@ function paintBugBoard(ctx, x, y) {
 }
 
 function paintRack(ctx, x, y) {
-  const { w, h } = DECOR.rack;
+  const { w, h } = DECOR_SIZE.rack;
   ctx.fillStyle = PALETTE.k;
   ctx.fillRect(x, y, w, h);
   ctx.fillStyle = PALETTE.m;
@@ -98,7 +128,7 @@ function paintRack(ctx, x, y) {
 }
 
 function paintShelf(ctx, x, y) {
-  const { w, h } = DECOR.shelf;
+  const { w, h } = DECOR_SIZE.shelf;
   ctx.fillStyle = PALETTE.D;
   ctx.fillRect(x, y, w, h);
   ctx.fillStyle = PALETTE.k;
@@ -120,21 +150,24 @@ function paintShelf(ctx, x, y) {
   shadow(ctx, x + 1, y + h, w - 2);
 }
 
-/** Pinta la decoración de la zona (`zone.dept` decide cuál). Coordenadas absolutas de la zona. */
+/** Pinta la decoración de la zona según `ZONE_ANCHORS[zone.dept].decor` (coordenadas de zona). */
 export function paintDecor(ctx, zone) {
-  const { x, y } = zone;
-  switch (zone.dept) {
-    case 'pm':
-      paintWhiteboard(ctx, x + DECOR.board.x, y + DECOR.board.y);
+  const d = ZONE_ANCHORS[zone.dept].decor;
+  if (!d) return;
+  const x = zone.x + d.x;
+  const y = zone.y + d.y;
+  switch (d.kind) {
+    case 'board':
+      paintWhiteboard(ctx, x, y);
       break;
-    case 'engineering':
-      paintRack(ctx, x + DECOR.rack.x, y + DECOR.rack.y);
+    case 'rack':
+      paintRack(ctx, x, y);
       break;
-    case 'qa':
-      paintBugBoard(ctx, x + DECOR.bugboard.x, y + DECOR.bugboard.y);
+    case 'bugboard':
+      paintBugBoard(ctx, x, y);
       break;
-    case 'docs':
-      paintShelf(ctx, x + DECOR.shelf.x, y + DECOR.shelf.y);
+    case 'shelf':
+      paintShelf(ctx, x, y);
       break;
     default:
       break;
@@ -143,7 +176,49 @@ export function paintDecor(ctx, zone) {
 
 /** Marco y cristal de la ventana de la pared (la luz exterior se pinta en ambient.js). */
 export function paintWindowFrame(ctx, zone) {
-  const { x, y, w, h } = ZONE_ANCHORS.window;
+  const W = ZONE_ANCHORS[zone.dept].window;
   ctx.fillStyle = PALETTE.l;
-  ctx.fillRect(zone.x + x, zone.y + y, w, h);
+  ctx.fillRect(zone.x + W.x, zone.y + W.y, W.w, W.h);
+}
+
+// Tabiques: dos píxeles de color oscuro en las posiciones de WALLS (ver office.js).
+export function paintWalls(ctx, walls) {
+  ctx.fillStyle = PALETTE.k;
+  for (const w of walls) ctx.fillRect(w.x, w.y, w.w, w.h);
+}
+
+/**
+ * Huecos de puerta: suelo oscuro de 16 px con marco de 1 px a ambos lados y umbral claro.
+ * Se pintan después de los tabiques para que el hueco quede abierto.
+ */
+export function paintDoors(ctx) {
+  for (const d of DOORS) {
+    const y0 = d.y - 1;
+    const h = WALL_H + 4;
+    ctx.fillStyle = PALETTE.m;
+    ctx.fillRect(d.x, y0, DOOR_W, h);
+    ctx.fillStyle = PALETTE.k;
+    ctx.fillRect(d.x - 1, y0, 1, h);
+    ctx.fillRect(d.x + DOOR_W, y0, 1, h);
+    ctx.fillStyle = PALETTE.l;
+    ctx.fillRect(d.x, y0 + h - 2, DOOR_W, 1);
+  }
+}
+
+const FURN = {
+  sofa: handle('lounge-sofa', SOFA),
+  table: handle('lounge-table', TABLE),
+  counter: handle('lounge-counter', COUNTER),
+  armchair: handle('lounge-armchair', ARMCHAIR),
+};
+const MACHINE_H = handle('lounge-machine', MACHINE);
+
+/** Muebles estáticos de la sala (sombras y sprites). Coordenadas absolutas. */
+export function paintLoungeFurniture(ctx) {
+  for (const f of LOUNGE_FURNITURE) {
+    const size = FURNITURE_SIZE[f.kind];
+    shadow(ctx, f.x + 1, f.y + size.h, size.w - 2);
+    ctx.drawImage(spriteCanvas(FURN[f.kind]), f.x, f.y);
+    if (f.kind === 'counter') ctx.drawImage(spriteCanvas(MACHINE_H), f.x + 44, f.y - 8);
+  }
 }

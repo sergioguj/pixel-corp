@@ -32,9 +32,9 @@ test('pickAgent devuelve null fuera del puesto', () => {
 });
 
 test('pickAgent distingue puestos vecinos de la misma zona', () => {
-  const m = agents([['a-1', 'pm'], ['b-2', 'pm']]);
-  const first = seatPosition('pm', 0);
-  const second = seatPosition('pm', 1);
+  const m = agents([['a-1', 'engineering'], ['b-2', 'engineering']]);
+  const first = seatPosition('engineering', 0);
+  const second = seatPosition('engineering', 1);
   assert.equal(pickAgent(m, first.x + 4, first.y + 4), 'a-1');
   assert.equal(pickAgent(m, second.x + 4, second.y + 4), 'b-2');
 });
@@ -74,4 +74,81 @@ test('pickAgent acepta escala para el tamaño del bocadillo', () => {
   const x = p.x + S.HEAD_DX;
   const y = p.y + S.HEAD_DY - 8;
   assert.equal(pickAgent(m, x, y, 3), 'pm-main');
+});
+
+test('pickAgent acierta sobre el personaje de un agente en la sala (positions)', () => {
+  const m = agents([['dev-beta#a1b2', 'engineering', 'idle']]);
+  const positions = new Map([['dev-beta#a1b2', { x: 200, y: 208, place: 'lounge' }]]);
+  assert.equal(pickAgent(m, 208, 216, 1, positions), 'dev-beta#a1b2');
+  // Con margen de 2 px alrededor del sprite de 16×16.
+  assert.equal(pickAgent(m, 199, 207, 1, positions), 'dev-beta#a1b2');
+  assert.equal(pickAgent(m, 180, 180, 1, positions), null);
+});
+
+test('pickAgent acierta sobre el nombre encima de un caminante', () => {
+  const m = agents([['qa-1#k9', 'qa', 'working']]);
+  const positions = new Map([['qa-1#k9', { x: 60, y: 150, place: 'walking' }]]);
+  // Nombre "QUINO" (5 letras → 19 px) centrado sobre la cabeza, 7 px por encima del sprite.
+  const nameX = 60 + ((16 - 19) >> 1) + 3;
+  assert.equal(pickAgent(m, nameX, 150 - 7 + 2, 1, positions), 'qa-1#k9');
+});
+
+test('pickAgent con place lounge ignora las cajas de su puesto', () => {
+  const m = agents([['docs-1', 'docs', 'idle']]);
+  const seat = seatPosition('docs', 0);
+  const positions = new Map([['docs-1', { x: 230, y: 208, place: 'lounge' }]]);
+  assert.equal(pickAgent(m, seat.x + 4, seat.y + 4, 1, positions), null);
+  assert.equal(pickAgent(m, 232, 212, 1, positions), 'docs-1');
+});
+
+test('pickAgent con place desk usa las cajas del puesto', () => {
+  const m = agents([['docs-1', 'docs', 'idle']]);
+  const seat = seatPosition('docs', 0);
+  const positions = new Map([['docs-1', { x: seat.x, y: seat.y, place: 'desk' }]]);
+  assert.equal(pickAgent(m, seat.x + 4, seat.y + 4, 1, positions), 'docs-1');
+});
+
+test('pickAgent prioriza al caminante que se dibuja por encima de un puesto vecino', () => {
+  const m = agents([['eng-1#a', 'engineering', 'working'], ['eng-2#b', 'engineering', 'working']]);
+  const first = seatPosition('engineering', 0);
+  const positions = new Map([
+    ['eng-1#a', { x: first.x, y: first.y, place: 'desk' }],
+    ['eng-2#b', { x: first.x + 2, y: first.y + 2, place: 'walking' }],
+  ]);
+  assert.equal(pickAgent(m, first.x + 6, first.y + 6, 1, positions), 'eng-2#b');
+});
+
+test('orden de pick inverso al de dibujo: un bocadillo gana a un caminante que lo tapa', () => {
+  const m = agents([['eng-1#q', 'engineering', 'working'], ['eng-2#w', 'engineering', 'idle']]);
+  const seat = seatPosition('engineering', 0);
+  const bubbleX = seat.x + S.HEAD_DX;
+  const bubbleY = seat.y + S.HEAD_DY - 6; // mismo punto que el test del bocadillo
+  // Caminante con su caja cubriendo ese punto.
+  const positions = new Map([
+    ['eng-1#q', { x: seat.x, y: seat.y, place: 'desk' }],
+    ['eng-2#w', { x: bubbleX - 4, y: bubbleY - 4, place: 'walking' }],
+  ]);
+  assert.equal(pickAgent(m, bubbleX, bubbleY, 1, positions), 'eng-1#q');
+});
+
+test('orden de pick inverso al de dibujo: entre caminantes gana el de y mayor', () => {
+  const m = agents([['qa-1#a', 'qa', 'idle'], ['docs-1#b', 'docs', 'idle']]);
+  const positions = new Map([
+    ['qa-1#a', { x: 100, y: 150, place: 'walking' }],
+    ['docs-1#b', { x: 100, y: 156, place: 'walking' }], // dibujado después (y mayor)
+  ]);
+  // Punto dentro de las dos cajas: el de y mayor es el que se ve encima.
+  assert.equal(pickAgent(m, 105, 158, 1, positions), 'docs-1#b');
+  assert.equal(pickAgent(m, 105, 150, 1, new Map([['qa-1#a', positions.get('qa-1#a')]])), 'qa-1#a');
+});
+
+test('orden de pick inverso al de dibujo: un caminante gana al puesto que tapa', () => {
+  const m = agents([['eng-1#q', 'engineering', 'idle'], ['eng-2#w', 'engineering', 'working']]);
+  const first = seatPosition('engineering', 0);
+  // El caminante de eng-2 (con puesto propio) queda justo encima del personaje de eng-1.
+  const positions = new Map([
+    ['eng-1#q', { x: first.x, y: first.y, place: 'desk' }],
+    ['eng-2#w', { x: first.x, y: first.y, place: 'walking' }],
+  ]);
+  assert.equal(pickAgent(m, first.x + 4, first.y + 4, 1, positions), 'eng-2#w');
 });

@@ -34,7 +34,7 @@ test('sprites navideños tienen dimensiones fijas y solo usan la paleta', () => 
 });
 
 test('snowX y snowY quedan siempre dentro del cristal interior', () => {
-  const W = ZONE_ANCHORS.window;
+  const W = ZONE_ANCHORS.pm.window;
   const iw = W.w - 2;
   const ih = W.h - 2;
   for (let i = 0; i < 40; i++) {
@@ -52,8 +52,8 @@ test('snowY avanza con el tiempo (la nieve cae)', () => {
 });
 
 test('drawSnow recorta a la ventana de cada zona y evita el montante', () => {
-  const W = ZONE_ANCHORS.window;
-  for (const zone of Object.values(ZONES)) {
+  for (const zone of [ZONES.pm, ZONES.engineering]) {
+    const W = ZONE_ANCHORS[zone.dept].window;
     for (const t of [0, 1234, 98765]) {
       const ctx = recorder();
       drawSnow(ctx, zone, t, false);

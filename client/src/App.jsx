@@ -17,6 +17,7 @@ import AgentList from './components/AgentList.jsx';
 import AgentDetail from './components/AgentDetail.jsx';
 import ActivityLog from './components/ActivityLog.jsx';
 import Toasts from './components/Toasts.jsx';
+import { NamesContext } from './components/NamesContext.js';
 
 const MAX_LOG = 200;
 const MAX_TOASTS = 4;
@@ -50,6 +51,8 @@ export default function App() {
   const toastSeq = useRef(0);
   const hoverFrame = useRef(0);
   const hoverPoint = useRef(null);
+  // Posiciones de los agentes en el lienzo (agentId → { x, y, place }), rellenadas por el renderer cada frame.
+  const positionsRef = useRef(new Map());
 
   const counts = useMemo(() => countStatuses(agents), [agents]);
   const agentEntries = useMemo(() => [...agents.entries()], [agents]);
@@ -101,6 +104,7 @@ export default function App() {
       () => agentsRef.current,
       () => scaleRef.current,
       () => selectedRef.current,
+      { positions: positionsRef.current },
     ),
     [],
   );
@@ -180,7 +184,7 @@ export default function App() {
   const selectAgent = useCallback((id) => setSelectedId(id), []);
   const clearSelection = useCallback(() => setSelectedId(null), []);
 
-  // Coordenadas lógicas 320×180 a partir de un evento de puntero sobre el canvas.
+  // Coordenadas lógicas (WIDTH×HEIGHT) a partir de un evento de puntero sobre el canvas.
   const toLogical = (clientX, clientY) => {
     const rect = canvasRef.current.getBoundingClientRect();
     const s = scaleRef.current;
@@ -189,7 +193,7 @@ export default function App() {
 
   const handleCanvasClick = useCallback((e) => {
     const { x, y } = toLogical(e.clientX, e.clientY);
-    setSelectedId(pickAgent(agentsRef.current, x, y, scaleRef.current));
+    setSelectedId(pickAgent(agentsRef.current, x, y, scaleRef.current, positionsRef.current));
   }, []);
 
   // Hover: pickAgent a lo sumo una vez por frame; el cursor se cambia sin re-render de React.
@@ -202,7 +206,8 @@ export default function App() {
       const pt = hoverPoint.current;
       if (!canvas || !pt) return;
       const { x, y } = toLogical(pt.x, pt.y);
-      canvas.style.cursor = pickAgent(agentsRef.current, x, y, scaleRef.current) ? 'pointer' : 'default';
+      const hit = pickAgent(agentsRef.current, x, y, scaleRef.current, positionsRef.current);
+      canvas.style.cursor = hit ? 'pointer' : 'default';
     });
   }, []);
 
@@ -213,45 +218,47 @@ export default function App() {
   }, []);
 
   return (
-    <div className="app">
-      <Header
-        counts={counts}
-        online={online}
-        simulating={simulating}
-        crt={crt}
-        onToggleSimulation={toggleSimulation}
-        onToggleCrt={toggleCrt}
-      />
-      <DayProgress done={counts.done} total={counts.total} />
-
-      <main className="layout">
-        <Stage
-          stageRef={stageRef}
-          canvasRef={canvasRef}
-          width={WIDTH * scale}
-          height={HEIGHT * scale}
+    <NamesContext.Provider value={agents}>
+      <div className="app">
+        <Header
+          counts={counts}
+          online={online}
+          simulating={simulating}
           crt={crt}
-          onClick={handleCanvasClick}
-          onMouseMove={handleCanvasMove}
-          onMouseLeave={handleCanvasLeave}
+          onToggleSimulation={toggleSimulation}
+          onToggleCrt={toggleCrt}
         />
+        <DayProgress done={counts.done} total={counts.total} />
 
-        <aside className="panel">
-          <SummaryPanel agents={agents} log={log} />
-          <AgentList entries={agentEntries} selectedId={selected} onSelect={selectAgent} />
-          {selectedAgent && (
-            <AgentDetail
-              agentId={selected}
-              agent={selectedAgent}
-              log={log}
-              onClose={clearSelection}
-            />
-          )}
-          <ActivityLog log={log} />
-        </aside>
-      </main>
+        <main className="layout">
+          <Stage
+            stageRef={stageRef}
+            canvasRef={canvasRef}
+            width={WIDTH * scale}
+            height={HEIGHT * scale}
+            crt={crt}
+            onClick={handleCanvasClick}
+            onMouseMove={handleCanvasMove}
+            onMouseLeave={handleCanvasLeave}
+          />
 
-      <Toasts toasts={toasts} onDismiss={dismissToast} />
-    </div>
+          <aside className="panel">
+            <SummaryPanel agents={agents} log={log} />
+            <AgentList entries={agentEntries} selectedId={selected} onSelect={selectAgent} />
+            {selectedAgent && (
+              <AgentDetail
+                agentId={selected}
+                agent={selectedAgent}
+                log={log}
+                onClose={clearSelection}
+              />
+            )}
+            <ActivityLog log={log} />
+          </aside>
+        </main>
+
+        <Toasts toasts={toasts} onDismiss={dismissToast} />
+      </div>
+    </NamesContext.Provider>
   );
 }

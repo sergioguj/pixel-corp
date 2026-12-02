@@ -1,21 +1,25 @@
-import { PALETTE, DEPARTMENT_THEME, HAIR_COLORS } from './palette.js';
-import { CHARACTER, DESK, MONITOR, MONITOR_SCREEN, PLANT, ICONS, handle, spriteCanvas, textCanvas, drawText, textWidth, makeCanvas } from './sprites.js';
+import { PALETTE, DEPARTMENT_THEME, HAIR_COLORS, LOUNGE_THEME } from './palette.js';
 import {
-  WIDTH, HEIGHT, WALL_H, ZONES, SEATS_PER_ZONE, PLANT_OFFSET, seatPosition, assignSeatsMemo,
+  CHARACTER, DESK, MONITOR, MONITOR_SCREEN, PLANT, ICONS, MUG, BOOK, handle, spriteCanvas, textCanvas, drawText, textWidth, makeCanvas,
+} from './sprites.js';
+import {
+  WIDTH, HEIGHT, LOUNGE, WALLS, ZONES, seatPosition, seatCount, assignSeatsMemo,
 } from './office.js';
 import { BUBBLE, bubbleText, glyphPixel, layoutBubble, popScale, POP_MS } from './bubble.js';
-import { STATION as S } from './anchors.js';
-import { paintDecor, shadow } from './decor.js';
+import { STATION as S, ZONE_ANCHORS } from './anchors.js';
+import { paintShell, paintDecor, paintWalls, paintDoors, paintLoungeFurniture, shadow } from './decor.js';
 import { drawWindow, drawWallClock, drawAlarm, paintRackLeds, drawNightTint, drawGlow } from './ambient.js';
 import { createParticles } from './particles.js';
 import { makeSky } from './sky.js';
-import { shortLabel } from './label.js';
 import { currentSeason } from './season.js';
 import { paintChristmasZone, drawSnow, drawTreeLights, drawGarland, drawSantaHat } from './christmas.js';
+import {
+  LOUNGE_SPOTS, createLoungeAllocator, buildPath, createWalker, stepWalker, reverseWalker,
+} from './lounge.js';
+import { agentNames } from '../agentNames.js';
 
 const DONE_ICON_MS = 4000;
 const SEASON_CHECK_MS = 60000; // la temporada se reevalúa como mucho una vez por minuto
-const TILE = 8;
 const BUBBLE_BOB_MS = 500;
 const BUBBLE_STATUSES = new Set(['working', 'reviewing']);
 const GLOW_FOR_STATUS = { working: 'c', reviewing: 'c', error: 'r', done: 'g' };
@@ -26,7 +30,9 @@ const CONFETTI_WINDOW_MS = 1500; // solo se celebra un "done" recién recibido
 const IDLE_WINDOW_MS = 500;
 const SKY_REFRESH_MS = 1000;
 const MAX_PARTICLES = 240;
-const NAME_CHARS = 8;
+const FRESH_MS = 5000; // un evento más antiguo que esto (snapshot) no provoca caminata
+const WALK_FRAME_MS = 180; // cadencia de los dos frames de andar
+const STEAM_MS = 420;
 const DEPTS = Object.keys(ZONES);
 const ZONE_LIST = Object.values(ZONES);
 
@@ -35,12 +41,14 @@ const { DESK_DX, DESK_DY, MONITOR_DX, MONITOR_DY, ICON_DX, ICON_DY, NAME_DY, HEA
 
 // ---------- Sprites precalculados (handles con clave fija; nada de JSON en el bucle) ----------
 
-const FRAMES = ['sit', 'typeA', 'typeB'];
+const FRAMES = ['sit', 'typeA', 'typeB', 'walkA', 'walkB', 'stand', 'sleep'];
 // CHAR_HANDLES[frame][dept][hairIdx]
 const CHAR_HANDLES = Object.fromEntries(FRAMES.map((f) => [f, Object.fromEntries(DEPTS.map((d) => [
   d,
   HAIR_COLORS.map((hair) => handle(`char-${f}`, CHARACTER[f], { b: DEPARTMENT_THEME[d].shirt, h: hair })),
 ]))]));
+// Pose según la actividad en la sala.
+const KIND_FRAME = { sleep: 'sleep', coffee: 'stand', chat: 'sit', read: 'sit' };
 const MON_HANDLES = {
   off: handle('monitor', MONITOR, { x: PALETTE.m }),
   on: handle('monitor', MONITOR, { x: PALETTE.G }),
@@ -54,56 +62,38 @@ const ICON_H = {
   bang: handle('icon-bang', ICONS.bang),
 };
 const PLANT_H = handle('plant', PLANT);
+const MUG_H = handle('mug', MUG);
+const BOOK_H = handle('book', BOOK);
 const CONFETTI_SETS = [PALETTE.r, PALETTE.y, PALETTE.g, PALETTE.c, PALETTE.o, PALETTE.w].map((c) => [c]);
 const SPARK_SET = [PALETTE.w, PALETTE.y, PALETTE.o];
 const SMOKE_SET = [PALETTE.m, PALETTE.L, PALETTE.l];
 
 /**
- * Fondo estático (suelos, paredes, rótulos, plantas, decoración, sombras). Se pinta una vez por
- * temporada: con 'christmas' el árbol sustituye a la planta y se añade la decoración navideña.
+ * Fondo estático (suelos, paredes, rótulos, plantas, decoración, muebles de la sala, tabiques y
+ * puertas). Se pinta una vez por temporada: con 'christmas' el árbol sustituye a la planta.
  */
 function buildBackground(season) {
   const canvas = makeCanvas(WIDTH, HEIGHT);
   const ctx = canvas.getContext('2d');
 
-  for (const zone of Object.values(ZONES)) {
-    const theme = DEPARTMENT_THEME[zone.dept];
-    // Suelo en damero.
-    for (let ty = zone.y + WALL_H; ty < zone.y + zone.h; ty += TILE) {
-      for (let tx = zone.x; tx < zone.x + zone.w; tx += TILE) {
-        const even = ((tx - zone.x) / TILE + (ty - zone.y - WALL_H) / TILE) % 2 === 0;
-        ctx.fillStyle = even ? theme.floorA : theme.floorB;
-        ctx.fillRect(tx, ty, TILE, Math.min(TILE, zone.y + zone.h - ty));
-      }
-    }
-    // Pared con zócalo y rótulo.
-    ctx.fillStyle = theme.wall;
-    ctx.fillRect(zone.x, zone.y, zone.w, WALL_H);
-    ctx.fillStyle = PALETTE.k;
-    ctx.fillRect(zone.x, zone.y + WALL_H - 1, zone.w, 1);
-    const labelW = textWidth(theme.label);
-    ctx.fillStyle = PALETTE.k;
-    ctx.fillRect(zone.x + 4, zone.y + 2, labelW + 6, 9);
-    ctx.fillStyle = theme.shirt;
-    ctx.fillRect(zone.x + 5, zone.y + 3, labelW + 4, 7);
-    drawText(ctx, theme.label, zone.x + 7, zone.y + 4, PALETTE.w);
-
+  for (const zone of ZONE_LIST) {
+    paintShell(ctx, zone, DEPARTMENT_THEME[zone.dept]);
     paintDecor(ctx, zone);
-
     if (season === 'christmas') {
       paintChristmasZone(ctx, zone);
     } else {
-      const px = zone.x + PLANT_OFFSET.x;
-      const py = zone.y + PLANT_OFFSET.y;
+      const { plant } = ZONE_ANCHORS[zone.dept];
+      const px = zone.x + plant.x;
+      const py = zone.y + plant.y;
       shadow(ctx, px + 1, py + 11, 6);
       ctx.drawImage(spriteCanvas(PLANT_H), px, py);
     }
   }
-
-  // Tabiques entre zonas.
-  ctx.fillStyle = PALETTE.k;
-  ctx.fillRect(WIDTH / 2 - 1, 0, 2, HEIGHT);
-  ctx.fillRect(0, HEIGHT / 2 - 1, WIDTH, 2);
+  paintShell(ctx, LOUNGE, LOUNGE_THEME);
+  paintLoungeFurniture(ctx);
+  // Tabiques, y después los huecos de puerta (quedan abiertos encima del tabique).
+  paintWalls(ctx, WALLS);
+  paintDoors(ctx);
   return canvas;
 }
 
@@ -193,12 +183,24 @@ function paintBubble(ctx, rect, bob, scale, grow, textImg) {
   ctx.restore();
 }
 
+/** Orden de dibujo de caminantes y agentes en sala: por y (sin asignar en cada frame). */
+const byY = (a, b) => a.y - b.y;
+
 /**
  * Arranca el bucle requestAnimationFrame sobre `canvas`.
  * El canvas tiene el backing store de WIDTH×HEIGHT × escala entera, con transformación
  * lógica para el fondo y los sprites. `getAgents()` devuelve el Map actual del store;
  * `getScale()` la escala entera vigente (cambios se aplican en el siguiente frame);
  * `getSelected()` devuelve el agentId seleccionado o null (se resalta con corchetes y una flecha).
+ *
+ * Cada agente tiene un lugar: `desk` (sentado en su puesto), `lounge` (en un punto de la sala
+ * de descanso) o `walking` (caminando entre ambos). Working/reviewing/error → puesto; idle → sala;
+ * done → puesto durante DONE_ICON_MS y luego sala. Un agente nuevo con evento reciente (≤ 5 s)
+ * aparece en su punto de la sala y camina a su puesto. Con prefers-reduced-motion o un evento
+ * antiguo se coloca directamente.
+ *
+ * Si se pasa `options.positions` (Map), el renderer lo rellena cada frame con
+ * `agentId → { x, y, place }` y borra las entradas de agentes que ya no se dibujan.
  * Respeta prefers-reduced-motion y pausa el bucle si document.hidden.
  * La temporada (decoración navideña en diciembre o con ?season=christmas) se reevalúa como mucho
  * una vez por minuto y regenera el fondo si cambia. `options.season` (opcional) la fuerza
@@ -208,14 +210,18 @@ function paintBubble(ctx, rect, bob, scale, grow, textImg) {
 export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected = () => null, options = {}) {
   const ctx = canvas.getContext('2d');
   const forcedSeason = options.season;
+  const positions = options.positions ?? null;
   const seasonFor = (date) => (forcedSeason !== undefined ? forcedSeason : currentSeason(date));
   let season = seasonFor(new Date());
   let seasonAt = Date.now();
   let background = buildBackground(season);
   const particles = createParticles(MAX_PARTICLES);
   const states = new Map();
+  const lounge = createLoungeAllocator(LOUNGE_SPOTS.length);
   const errorsByDept = Object.fromEntries(DEPTS.map((d) => [d, 0]));
-  const occupied = Object.fromEntries(DEPTS.map((d) => [d, new Array(SEATS_PER_ZONE).fill(false)]));
+  const deskTaken = Object.fromEntries(DEPTS.map((d) => [d, new Array(seatCount(d)).fill(false)]));
+  const freeList = []; // caminantes y agentes en sala de este frame
+  let loungeWaiting = 0; // agentes que quieren la sala y no tienen punto libre
   let rafId = 0;
   let appliedScale = 0;
   let lastT = null;
@@ -262,12 +268,15 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
     }
   };
 
-  const newState = (agentId, agent, now) => ({
+  const newState = (agentId, agent, now, name) => ({
+    id: agentId,
+    agent,
     status: agent.status,
     task: agent.task,
     seed: hash(agentId),
     hairIdx: hash(agentId) % HAIR_COLORS.length,
-    nameCanvas: textCanvas(shortLabel(agentId, NAME_CHARS), 1, PALETTE.w),
+    name,
+    nameCanvas: textCanvas(name, 1, PALETTE.w),
     bubbleVisible: BUBBLE_STATUSES.has(agent.status),
     popAt: BUBBLE_STATUSES.has(agent.status) ? now : -Infinity,
     bubbleTask: undefined,
@@ -275,13 +284,38 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
     bubbleScale: 0,
     bubbleText: '',
     bubbleCanvas: null,
+    layout: null,
+    layoutText: '',
+    layoutScale: 0,
+    layoutX: NaN,
+    layoutY: NaN,
     hopAt: -Infinity,
     nextSpark: 0,
     nextSmoke: 0,
+    nextSteam: 0,
     rect: null,
     bob: 0,
     seen: 0,
+    posFrame: 0,
+    // Lugar: 'desk' | 'lounge' | 'walking' | null (no se dibuja).
+    place: null,
+    goal: null,
+    dept: agent.department,
+    deskIndex: -1,
+    x: 0,
+    y: 0,
+    dir: 1,
+    spot: -1, // punto de la sala reservado, o -1
+    walker: null,
+    walkTo: null, // destino del caminante: 'desk' | 'lounge'
   });
+
+  /** Objetivo del agente según su estado: 'desk' o 'lounge'. */
+  const goalFor = (agent, now) => {
+    if (agent.status === 'idle') return 'lounge';
+    if (agent.status === 'done') return now - agent.since < DONE_ICON_MS ? 'desk' : 'lounge';
+    return 'desk';
+  };
 
   /** Detecta transiciones (celebración al pasar a done, inicio de pop-in al cambiar de tarea). */
   const syncState = (st, seat, now) => {
@@ -298,6 +332,115 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
     if (visible && (!st.bubbleVisible || st.task !== agent.task)) st.popAt = now;
     st.bubbleVisible = visible;
     st.task = agent.task;
+    st.agent = agent;
+  };
+
+  /** Coloca al agente en un punto fijo, sin caminar. Sentarse reinicia el pop-in del bocadillo. */
+  const placeAt = (st, place, x, y, now) => {
+    st.place = place;
+    st.walker = null;
+    st.walkTo = null;
+    st.x = x;
+    st.y = y;
+    if (place === 'desk') st.popAt = now;
+  };
+
+  /** Puesto del agente como punto de ruta (solo se crea al empezar una caminata). */
+  const seatRoute = (st, sp) => ({ dept: st.dept, x: sp.x, y: sp.y });
+
+  /** Sala → puesto. El punto de la sala queda reservado hasta llegar. */
+  const walkToDesk = (st, sp, now) => {
+    if (reduced) {
+      lounge.release(st.id);
+      st.spot = -1;
+      placeAt(st, 'desk', sp.x, sp.y, now);
+      return;
+    }
+    st.walker = createWalker(buildPath(LOUNGE_SPOTS[st.spot], seatRoute(st, sp)));
+    st.walkTo = 'desk';
+    st.place = 'walking';
+  };
+
+  /** Puesto → sala. Reserva un punto; si no hay ninguno libre el agente se queda en su puesto. */
+  const walkToLounge = (st, sp, now) => {
+    if (st.spot < 0) {
+      const idx = lounge.acquire(st.id);
+      if (idx === null) {
+        loungeWaiting++;
+        return;
+      }
+      st.spot = idx;
+    }
+    const spot = LOUNGE_SPOTS[st.spot];
+    if (reduced) {
+      placeAt(st, 'lounge', spot.x, spot.y, now);
+      return;
+    }
+    st.walker = createWalker(buildPath(seatRoute(st, sp), spot));
+    st.walkTo = 'lounge';
+    st.place = 'walking';
+  };
+
+  /** Primera colocación de un agente nuevo en el renderer. */
+  const placeNew = (st, sp, goal, now) => {
+    if (goal === 'desk') {
+      // Agente recién invocado: aparece en la sala y camina a su puesto.
+      if (!reduced && now - st.agent.ts <= FRESH_MS && st.status !== 'done') {
+        const idx = lounge.acquire(st.id);
+        if (idx !== null) {
+          st.spot = idx;
+          const spot = LOUNGE_SPOTS[idx];
+          st.x = spot.x;
+          st.y = spot.y;
+          st.place = 'lounge';
+          walkToDesk(st, sp, now);
+          return;
+        }
+      }
+      placeAt(st, 'desk', sp.x, sp.y, now);
+      return;
+    }
+    // Quiere la sala: aparece directamente en su punto, o en su puesto si no hay sitio.
+    const idx = lounge.acquire(st.id);
+    if (idx === null) {
+      placeAt(st, 'desk', sp.x, sp.y, now);
+      return;
+    }
+    st.spot = idx;
+    placeAt(st, 'lounge', LOUNGE_SPOTS[idx].x, LOUNGE_SPOTS[idx].y, now);
+  };
+
+  /** Avanza la máquina de estados de posición de un agente sentado en `sp` un frame. */
+  const tick = (st, sp, goal, now, dt) => {
+    st.goal = goal;
+    if (st.place === 'desk') {
+      st.x = sp.x;
+      st.y = sp.y;
+    }
+    if (st.walker) {
+      // Cambio de destino a mitad de camino: se vuelve por el tramo recorrido (sin teletransporte).
+      if (st.walkTo !== goal) {
+        st.walker = reverseWalker(st.walker);
+        st.walkTo = goal;
+      }
+      const w = stepWalker(st.walker, dt);
+      st.x = w.x;
+      st.y = w.y;
+      st.dir = w.dir;
+      if (w.done) {
+        if (st.walkTo === 'desk') {
+          lounge.release(st.id);
+          st.spot = -1;
+          placeAt(st, 'desk', sp.x, sp.y, now);
+        } else {
+          const spot = LOUNGE_SPOTS[st.spot];
+          placeAt(st, 'lounge', spot.x, spot.y, now);
+        }
+      }
+      return;
+    }
+    if (st.place === 'lounge' && goal === 'desk') walkToDesk(st, sp, now);
+    else if (st.place === 'desk' && goal === 'lounge') walkToLounge(st, sp, now);
   };
 
   /** Humo y chispas del monitor de un agente en error (con cadencia limitada). */
@@ -317,10 +460,18 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
     }
   };
 
+  /** Vapor de una taza (cadencia limitada, partículas que suben). */
+  const emitSteam = (st, x, y, now) => {
+    if (now < st.nextSteam) return;
+    particles.emit(x, y, (Math.random() * 2 - 1) * 3, -(5 + Math.random() * 4), -2, 1.2, SMOKE_SET, 1);
+    st.nextSteam = now + STEAM_MS * (reduced ? 2 : 1) * (0.8 + Math.random() * 0.4);
+  };
+
   /** Dibuja personaje, escritorio, monitor, icono y nombre de un puesto ocupado. */
-  const drawStation = (seat, st, t, now) => {
-    const { agent, index } = seat;
-    const { x, y } = seatPosition(agent.department, index);
+  const drawStation = (st, t, now) => {
+    const { agent } = st;
+    const x = st.x;
+    const y = st.y;
     const status = agent.status;
     const age = now - agent.since;
 
@@ -354,7 +505,7 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
         if (reduced || Math.floor(t / 250) % 2) icon = 'bang';
         emitErrorFx(st, x, y, now);
         break;
-      default: // idle
+      default: // idle (en el puesto mientras no hay sitio en la sala)
         icon = 'zzz';
         iconBob = reduced ? 0 : -(Math.floor(t / 500 + st.seed) % 3);
         if (!reduced) {
@@ -383,9 +534,10 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
   };
 
   /** Bocadillo de tarea con pop-in y bob. Guarda el rect para la flecha de selección. */
-  const drawBubble = (seat, st, t, now, scale) => {
-    const { agent, index } = seat;
-    const { x, y } = seatPosition(agent.department, index);
+  const drawBubble = (st, t, now, scale) => {
+    const { agent } = st;
+    const x = st.x;
+    const y = st.y;
     if (st.bubbleTask !== agent.task || st.bubbleStatus !== agent.status || st.bubbleScale !== scale) {
       st.bubbleTask = agent.task;
       st.bubbleStatus = agent.status;
@@ -415,9 +567,53 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
     st.bob = bob;
   };
 
+  /** Caminante o agente en sala: personaje (andando, tumbado, de pie o sentado), props y nombre. */
+  const drawFree = (st, t, now) => {
+    const x = Math.round(st.x);
+    const y = Math.round(st.y);
+    const dept = st.agent.department;
+    let frame;
+    let kind = null;
+    if (st.place === 'walking') {
+      frame = Math.floor(t / WALK_FRAME_MS + st.seed) % 2 ? 'walkA' : 'walkB';
+    } else {
+      kind = LOUNGE_SPOTS[st.spot].kind;
+      frame = KIND_FRAME[kind];
+    }
+    const img = spriteCanvas(CHAR_HANDLES[frame][dept][st.hairIdx]);
+    if (st.place === 'walking' && st.dir < 0) {
+      ctx.save();
+      ctx.translate(x + S.CHAR_W, y);
+      ctx.scale(-1, 1);
+      ctx.drawImage(img, 0, 0);
+      ctx.restore();
+    } else {
+      ctx.drawImage(img, x, y);
+    }
+    if (season === 'christmas') drawSantaHat(ctx, x, frame === 'sleep' ? y + 2 : y);
+
+    if (kind === 'sleep') {
+      const bob = reduced ? 0 : -(Math.floor(t / 500 + st.seed) % 3);
+      ctx.drawImage(spriteCanvas(ICON_H.zzz), x + S.CHAR_W, y - 6 + bob);
+    } else if (kind === 'coffee') {
+      ctx.drawImage(spriteCanvas(MUG_H), x + 12, y + 8);
+      emitSteam(st, x + 13, y + 6, now);
+    } else if (kind === 'chat') {
+      ctx.drawImage(spriteCanvas(MUG_H), x + 12, y + 10);
+      emitSteam(st, x + 13, y + 8, now);
+    } else if (kind === 'read') {
+      ctx.drawImage(spriteCanvas(BOOK_H), x + 4, y + 10);
+    }
+
+    // Nombre sobre la cabeza, centrado.
+    const nameX = x + ((S.CHAR_W - st.nameCanvas.width) >> 1);
+    ctx.drawImage(st.nameCanvas, nameX, y + S.FREE_NAME_DY);
+  };
+
   /** Corchetes amarillos parpadeantes alrededor del personaje y flecha sobre el bocadillo/cabeza. */
-  const drawSelection = (seat, st, t) => {
-    const { x, y } = seatPosition(seat.agent.department, seat.index);
+  const drawSelection = (st, t) => {
+    const x = Math.round(st.x);
+    const y = Math.round(st.y);
     const period = reduced ? 1400 : 450;
     ctx.globalAlpha = 0.55 + 0.45 * (0.5 + 0.5 * Math.sin(t / period));
     ctx.fillStyle = PALETTE.y;
@@ -431,7 +627,7 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
     ctx.fillRect(x0, y1, 3, 1); ctx.fillRect(x0, y1 - 2, 1, 3);
     ctx.fillRect(x1 - 2, y1, 3, 1); ctx.fillRect(x1, y1 - 2, 1, 3);
     // Flecha que apunta hacia abajo justo encima del bocadillo (o de la cabeza si no hay).
-    const top = st.bubbleVisible && st.rect ? st.rect.y + st.bob : y + HEAD_DY;
+    const top = st.place === 'desk' && st.bubbleVisible && st.rect ? st.rect.y + st.bob : y + HEAD_DY;
     const ay = top - 4 - (Math.floor(t / BUBBLE_BOB_MS) % 2);
     const ax = x + HEAD_DX;
     if (ay >= 0) {
@@ -440,6 +636,27 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
       ctx.fillRect(ax, ay + 2, 1, 1);
     }
     ctx.globalAlpha = 1;
+  };
+
+  /** Publica `agentId → { x, y, place }` para los agentes dibujados y borra los que ya no lo están. */
+  const publishPositions = () => {
+    if (!positions) return;
+    for (const [id, st] of states) {
+      if (!st.place) continue;
+      st.posFrame = frameNo;
+      let p = positions.get(id);
+      if (!p) {
+        p = { x: 0, y: 0, place: null };
+        positions.set(id, p);
+      }
+      p.x = Math.round(st.x);
+      p.y = Math.round(st.y);
+      p.place = st.place;
+    }
+    for (const id of positions.keys()) {
+      const st = states.get(id);
+      if (!st || st.posFrame !== frameNo) positions.delete(id);
+    }
   };
 
   const loop = (t) => {
@@ -466,49 +683,72 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
     const cur = currentSky(now);
     const selected = getSelected();
 
-    const { seated, overflow } = assignSeatsMemo(getAgents());
+    const agents = getAgents();
+    const names = agentNames(agents);
+    const { seated, overflow } = assignSeatsMemo(agents);
     frameNo++;
     for (const d of DEPTS) {
       errorsByDept[d] = 0;
-      occupied[d].fill(false);
+      deskTaken[d].fill(false);
     }
+    loungeWaiting = 0;
+
     for (const seat of seated) {
-      let st = states.get(seat.agentId);
+      const { agentId, agent, index } = seat;
+      const sp = seatPosition(agent.department, index);
+      const goal = goalFor(agent, now);
+      let st = states.get(agentId);
+      const name = names.get(agentId);
       if (!st) {
-        st = newState(seat.agentId, seat.agent, now);
-        states.set(seat.agentId, st);
+        st = newState(agentId, agent, now, name);
+        states.set(agentId, st);
+        st.deskIndex = index;
+        placeNew(st, sp, goal, now);
       } else {
         syncState(st, seat, now);
+        if (st.name !== name) {
+          st.name = name;
+          st.nameCanvas = textCanvas(name, 1, PALETTE.w);
+        }
       }
       st.seen = frameNo;
-      seat.st = st;
-      occupied[seat.agent.department][seat.index] = true;
-      if (seat.agent.status === 'error') errorsByDept[seat.agent.department]++;
+      st.deskIndex = index;
+      if (agent.status === 'error') errorsByDept[agent.department]++;
+      tick(st, sp, goal, now, dt);
+      if (st.place === 'desk') deskTaken[agent.department][index] = true;
     }
-    if (states.size > seated.length) {
-      for (const [id, st] of states) if (st.seen !== frameNo) states.delete(id);
+    // Agentes sin puesto (overflow) o desaparecidos: sin dibujo y con su punto de sala liberado.
+    for (const [id, st] of states) {
+      if (st.seen !== frameNo) {
+        lounge.release(id);
+        states.delete(id);
+      }
     }
 
     particles.update(dt);
     ctx.drawImage(background, 0, 0);
 
-    // Pared viva: ventana con cielo, reloj, alarma y LEDs del servidor.
+    // Paredes vivas: ventanas (PM e Ingeniería), reloj, alarmas, LEDs y decoración navideña.
     const xmas = season === 'christmas';
     for (const zone of ZONE_LIST) {
-      drawWindow(ctx, zone, t, cur, reduced);
-      if (xmas) drawSnow(ctx, zone, t, reduced);
-      if (zone.dept === 'pm') drawWallClock(ctx, zone, cur.hours, cur.minutes);
-      drawAlarm(ctx, zone, t, errorsByDept[zone.dept] > 0, reduced);
-      if (zone.dept === 'engineering') paintRackLeds(ctx, zone, t, reduced);
+      const A = ZONE_ANCHORS[zone.dept];
+      if (A.window) {
+        drawWindow(ctx, zone, t, cur, reduced);
+        if (xmas) drawSnow(ctx, zone, t, reduced);
+      }
+      if (A.clock) drawWallClock(ctx, zone, cur.hours, cur.minutes);
+      if (A.alarm) drawAlarm(ctx, zone, t, errorsByDept[zone.dept] > 0, reduced);
+      if (A.decor?.kind === 'rack') paintRackLeds(ctx, zone, t, reduced);
       if (xmas) {
-        drawGarland(ctx, zone, t, reduced);
+        if (A.garland) drawGarland(ctx, zone, t, reduced);
         drawTreeLights(ctx, zone, t, reduced);
       }
     }
 
     for (const dept of DEPTS) {
-      for (let i = 0; i < SEATS_PER_ZONE; i++) {
-        if (!occupied[dept][i]) drawEmptySeat(ctx, dept, i);
+      const taken = deskTaken[dept];
+      for (let i = 0; i < taken.length; i++) {
+        if (!taken[i]) drawEmptySeat(ctx, dept, i);
       }
       if (overflow[dept] > 0) {
         const zone = ZONES[dept];
@@ -517,30 +757,45 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
       }
     }
 
-    for (const seat of seated) drawStation(seat, seat.st, t, now);
+    // Puestos con agente sentado.
+    for (const st of states.values()) {
+      if (st.place === 'desk') drawStation(st, t, now);
+    }
+    // Caminantes y agentes en la sala, por encima de los muebles y ordenados por y.
+    freeList.length = 0;
+    for (const st of states.values()) {
+      if (st.place === 'walking' || st.place === 'lounge') freeList.push(st);
+    }
+    freeList.sort(byY);
+    for (const st of freeList) drawFree(st, t, now);
+    if (loungeWaiting > 0) {
+      const label = `+${loungeWaiting}`;
+      drawText(ctx, label, LOUNGE.x + LOUNGE.w - textWidth(label) - 4, LOUNGE.y + 4, PALETTE.y);
+    }
 
     // Tinte nocturno y halos de las pantallas (aditivos, más visibles de noche).
     drawNightTint(ctx, cur.night);
-    for (const seat of seated) {
-      const kind = GLOW_FOR_STATUS[seat.agent.status];
+    for (const st of states.values()) {
+      if (st.place !== 'desk') continue;
+      const kind = GLOW_FOR_STATUS[st.agent.status];
       if (!kind) continue;
-      const { x, y } = seatPosition(seat.agent.department, seat.index);
-      const base = seat.agent.status === 'done' ? 0.35 : 0.5;
+      const base = st.agent.status === 'done' ? 0.35 : 0.5;
       // El halo de error parpadea salvo con reduced-motion (entonces queda fijo).
-      const pulse = seat.agent.status === 'error' && !reduced ? 0.7 + 0.3 * (Math.floor(t / 250) % 2) : 1;
+      const pulse = st.agent.status === 'error' && !reduced ? 0.7 + 0.3 * (Math.floor(t / 250) % 2) : 1;
       const strength = (base + 0.5 * cur.night) * pulse;
-      drawGlow(ctx, kind, x + MONITOR_DX + 6, y + MONITOR_DY + 5, strength);
+      drawGlow(ctx, kind, st.x + MONITOR_DX + 6, st.y + MONITOR_DY + 5, strength);
     }
 
     particles.draw(ctx);
 
-    // Pasada final: bocadillos por encima de puestos y personajes.
-    for (const seat of seated) {
-      if (BUBBLE_STATUSES.has(seat.agent.status)) drawBubble(seat, seat.st, t, now, scale);
+    // Pasada final: bocadillos (solo en puesto) por encima de puestos y personajes.
+    for (const st of states.values()) {
+      if (st.place === 'desk' && BUBBLE_STATUSES.has(st.agent.status)) drawBubble(st, t, now, scale);
     }
-    for (const seat of seated) {
-      if (seat.agentId === selected) drawSelection(seat, seat.st, t);
-    }
+    const selSt = selected !== null ? states.get(selected) : undefined;
+    if (selSt && selSt.place) drawSelection(selSt, t);
+
+    publishPositions();
   };
 
   rafId = requestAnimationFrame(loop);

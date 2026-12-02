@@ -4,6 +4,7 @@ import {
   readCrtPref, writeCrtPref, CRT_KEY,
   readConsoleMode, writeConsoleMode, CONSOLE_MODE_KEY,
   readConsoleOpen, writeConsoleOpen,
+  readPanelTab, writePanelTab, PANEL_TAB_KEY,
 } from './prefs.js';
 
 const fakeStorage = () => {
@@ -55,4 +56,24 @@ test('plegado/ampliado de la consola: por defecto plegada', () => {
   assert.equal(readConsoleOpen(null), false);
   assert.doesNotThrow(() => writeConsoleOpen(true, null));
   assert.equal(readConsoleMode(null), 'manual');
+});
+
+test('pestaña del panel: por defecto oficina, solo acepta pestañas válidas', () => {
+  const storage = fakeStorage();
+  assert.equal(readPanelTab(storage), 'office');
+  writePanelTab('tokens', storage);
+  assert.equal(storage.map.get(PANEL_TAB_KEY), 'tokens');
+  assert.equal(readPanelTab(storage), 'tokens');
+  writePanelTab('chat', storage);
+  assert.equal(readPanelTab(storage), 'tokens');
+  storage.setItem(PANEL_TAB_KEY, 'otra');
+  assert.equal(readPanelTab(storage), 'office');
+  assert.equal(readPanelTab(null), 'office');
+  assert.doesNotThrow(() => writePanelTab('tokens', null));
+  const broken = {
+    getItem() { throw new Error('denied'); },
+    setItem() { throw new Error('denied'); },
+  };
+  assert.equal(readPanelTab(broken), 'office');
+  assert.doesNotThrow(() => writePanelTab('tokens', broken));
 });

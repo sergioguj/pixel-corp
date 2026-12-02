@@ -69,3 +69,26 @@ export function writeConsoleOpen(on, storage = defaultStorage()) {
     // Sin persistencia: solo en memoria.
   }
 }
+
+export const PANEL_TAB_KEY = 'pixelcorp.panel.tab';
+export const PANEL_TABS = ['office', 'tokens'];
+
+/** Pestaña del panel lateral preferida (por defecto, la oficina). */
+export function readPanelTab(storage = defaultStorage()) {
+  try {
+    const value = storage?.getItem(PANEL_TAB_KEY);
+    return PANEL_TABS.includes(value) ? value : 'office';
+  } catch {
+    return 'office';
+  }
+}
+
+/** Guarda la pestaña del panel (ignora valores fuera de PANEL_TABS). */
+export function writePanelTab(tab, storage = defaultStorage()) {
+  if (!PANEL_TABS.includes(tab)) return;
+  try {
+    storage?.setItem(PANEL_TAB_KEY, tab);
+  } catch {
+    // Sin persistencia: solo en memoria.
+  }
+}

@@ -8,7 +8,7 @@
  */
 const http = require('node:http');
 
-const ENDPOINT = process.env.PIXEL_CORP_TELEMETRY_URL || 'http://localhost:3001/event';
+const ENDPOINT = process.env.PIXEL_CORP_TELEMETRY_URL || 'http://127.0.0.1:3001/event';
 const TIMEOUT_MS = 500;
 const MAX_TASK = 120;
 

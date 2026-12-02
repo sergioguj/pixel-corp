@@ -270,3 +270,153 @@ test('la sala desborda con +N: más agentes ociosos que puntos, el resto se qued
     stop();
   });
 });
+
+// ---------- Bocadillo de speech (CLAUDE) y celebración de turno ----------
+
+const { WIDTH } = await import('./office.js');
+const { BUBBLE: BUBBLE_CFG } = await import('./bubble.js');
+
+const CLAUDE_ID = 'pm-main#a1b2';
+const claudeAgents = (status, task = 'Tarea de CLAUDE') => new Map([
+  [CLAUDE_ID, { department: 'pm', status, task, since: Date.now(), ts: Date.now() }],
+]);
+
+test('getSpeech con texto: el bocadillo de CLAUDE muestra el texto en sala y al caminar hasta el puesto', () => {
+  withClock(9_000_000, (advance) => {
+    const ctx = fakeCtx();
+    const canvas = { width: 0, height: 0, getContext: () => ctx };
+    let agents = claudeAgents('idle');
+    const positions = new Map();
+    const speech = { text: 'Hola, equipo', turnEndAt: null };
+    const stop = startRenderer(canvas, () => agents, () => 1, () => null, { season: null, positions, getSpeech: () => speech });
+    let t = 1000;
+    frameCb?.(t);
+    let p = positions.get(CLAUDE_ID);
+    assert.equal(p.place, 'lounge');
+    assert.equal(p.speech.text, 'Hola, equipo');
+    assert.ok(p.speech.x >= 0 && p.speech.x + p.speech.w <= WIDTH, 'dentro del ancho del canvas');
+
+    // Pasa a trabajar: camina al puesto y el bocadillo sigue a su posición real con el mismo texto.
+    agents = claudeAgents('working');
+    t += 16; advance(16); frameCb?.(t);
+    assert.equal(positions.get(CLAUDE_ID).place, 'walking');
+    assert.equal(positions.get(CLAUDE_ID).speech.text, 'Hola, equipo');
+    for (let f = 0; f < 400 && positions.get(CLAUDE_ID).place !== 'desk'; f++) {
+      t += 50; advance(50); frameCb?.(t);
+    }
+    p = positions.get(CLAUDE_ID);
+    assert.equal(p.place, 'desk');
+    assert.equal(p.speech.text, 'Hola, equipo', 'sustituye al texto de la tarea');
+    stop();
+  });
+});
+
+test('getSpeech: el texto largo se trunca con ".." y el bocadillo no supera el ancho máximo', () => {
+  withClock(9_500_000, () => {
+    const ctx = fakeCtx();
+    const canvas = { width: 0, height: 0, getContext: () => ctx };
+    const positions = new Map();
+    const stop = startRenderer(canvas, () => claudeAgents('idle'), () => 1, () => null, {
+      season: null, positions, getSpeech: () => ({ text: 'M'.repeat(60), turnEndAt: null }),
+    });
+    frameCb?.(1000);
+    const { speech } = positions.get(CLAUDE_ID);
+    assert.ok(speech.text.endsWith('..'));
+    assert.ok(speech.w <= BUBBLE_CFG.MAX_TEXT_W + 2 + 2 * BUBBLE_CFG.PAD_X);
+    stop();
+  });
+});
+
+test('sin getSpeech o con text null, CLAUDE no tiene bocadillo de speech', () => {
+  withClock(9_800_000, () => {
+    for (const getSpeech of [undefined, () => null, () => ({ text: null, turnEndAt: null })]) {
+      const ctx = fakeCtx();
+      const canvas = { width: 0, height: 0, getContext: () => ctx };
+      const positions = new Map();
+      const options = { season: null, positions };
+      if (getSpeech) options.getSpeech = getSpeech;
+      const stop = startRenderer(canvas, () => claudeAgents('working'), () => 1, () => null, options);
+      frameCb?.(1000);
+      assert.equal(positions.get(CLAUDE_ID).speech, null);
+      stop();
+    }
+  });
+});
+
+test('speech de otro agente pm (no CLAUDE) no se muestra', () => {
+  withClock(9_900_000, () => {
+    const ctx = fakeCtx();
+    const canvas = { width: 0, height: 0, getContext: () => ctx };
+    const agents = new Map([
+      [CLAUDE_ID, { department: 'pm', status: 'idle', task: 'a', since: Date.now(), ts: Date.now() }],
+      ['pm-main#zz99', { department: 'pm', status: 'idle', task: 'b', since: Date.now(), ts: Date.now() }],
+    ]);
+    const positions = new Map();
+    const stop = startRenderer(canvas, () => agents, () => 1, () => null, {
+      season: null, positions, getSpeech: () => ({ text: 'Hola', turnEndAt: null }),
+    });
+    frameCb?.(1000);
+    // Sin puesto (overflow) no aparece en positions; si aparece, no debe tener speech.
+    assert.equal(positions.get('pm-main#zz99')?.speech ?? null, null);
+    assert.equal(positions.get(CLAUDE_ID).speech.text, 'Hola');
+    stop();
+  });
+});
+
+/**
+ * Dibujos (fillRect y drawImage) de CLAUDE en un turno: el fotograma en que llega turnEndAt
+ * (`turnAge` ms de antigüedad; null = sin turno) y 2.1 s después.
+ */
+function turnDraws({ reduced, turnAge }) {
+  return withClock(10_000_000, (advance) => {
+    if (reduced) reducedWindow();
+    try {
+      const ctx = fakeCtx();
+      const canvas = { width: 0, height: 0, getContext: () => ctx };
+      const counts = () => ({ fill: ctx.calls.fillRect, img: ctx.calls.drawImage });
+      let speech = { text: null, turnEndAt: null };
+      const stop = startRenderer(canvas, () => claudeAgents('idle'), () => 1, () => null, {
+        season: null, getSpeech: () => speech,
+      });
+      frameCb?.(1000);
+      advance(16);
+      if (turnAge !== null) speech = { text: null, turnEndAt: Date.now() - turnAge };
+      const a = counts();
+      frameCb?.(1016);
+      const b = counts();
+      advance(2100);
+      const c0 = counts();
+      frameCb?.(3116);
+      const c = counts();
+      stop();
+      return {
+        turn: { fill: b.fill - a.fill, img: b.img - a.img },
+        later: { fill: c.fill - c0.fill, img: c.img - c0.img },
+      };
+    } finally {
+      if (reduced) delete globalThis.window;
+    }
+  });
+}
+
+test('turno recién terminado: CLAUDE suelta 36 partículas de confeti y muestra ✔ ~2 s', () => {
+  const control = turnDraws({ reduced: false, turnAge: null });
+  const done = turnDraws({ reduced: false, turnAge: 0 });
+  assert.equal(done.turn.fill - control.turn.fill, 36, 'una ráfaga de confeti');
+  assert.equal(done.turn.img - control.turn.img, 1, 'icono ✔ sobre la cabeza');
+  assert.equal(done.later.img, control.later.img, 'el ✔ desaparece tras 2 s');
+});
+
+test('turno recién terminado con reduced-motion: solo ✔, sin confeti', () => {
+  const control = turnDraws({ reduced: true, turnAge: null });
+  const done = turnDraws({ reduced: true, turnAge: 0 });
+  assert.equal(done.turn.fill - control.turn.fill, 0, 'sin confeti');
+  assert.equal(done.turn.img - control.turn.img, 1, 'el ✔ sigue');
+});
+
+test('turno antiguo (> 1.5 s) no celebra', () => {
+  const control = turnDraws({ reduced: false, turnAge: null });
+  const old = turnDraws({ reduced: false, turnAge: 5000 });
+  assert.equal(old.turn.fill, control.turn.fill);
+  assert.equal(old.turn.img, control.turn.img);
+});

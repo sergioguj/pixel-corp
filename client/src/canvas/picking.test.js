@@ -152,3 +152,23 @@ test('orden de pick inverso al de dibujo: un caminante gana al puesto que tapa',
   ]);
   assert.equal(pickAgent(m, first.x + 4, first.y + 4, 1, positions), 'eng-2#w');
 });
+
+test('pickAgent acierta sobre el bocadillo de speech de un agente en la sala (positions.speech)', () => {
+  const m = agents([['pm-main#a1b2', 'pm', 'idle']]);
+  const rect = { x: 40, y: 20, w: 30, h: 9, tailX: 50, text: 'Hola' };
+  const positions = new Map([['pm-main#a1b2', { x: 200, y: 208, place: 'lounge', speech: rect }]]);
+  assert.equal(pickAgent(m, 45, 25, 1, positions), 'pm-main#a1b2');
+  assert.equal(pickAgent(m, 45, 60, 1, positions), null);
+});
+
+test('pickAgent no elige el bocadillo de tarea de un agente que tiene speech', () => {
+  const p = seatPosition('pm', 0);
+  const m = agents([['pm-main', 'pm', 'working']]);
+  const headX = p.x + S.HEAD_DX;
+  const bubbleY = p.y + S.HEAD_DY - 6; // zona del bocadillo de tarea
+  assert.equal(pickAgent(m, headX, bubbleY), 'pm-main');
+  // Con speech en otra parte, el bocadillo de tarea no se pinta y no debe ser clicable.
+  const speech = { x: 0, y: 0, w: 10, h: 10, tailX: 2, text: 'x' };
+  const positions = new Map([['pm-main', { x: p.x, y: p.y, place: 'desk', speech }]]);
+  assert.equal(pickAgent(m, headX, bubbleY, 1, positions), null);
+});

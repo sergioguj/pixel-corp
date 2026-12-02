@@ -9,21 +9,25 @@ const BOB_PX = 1; // bob del bocadillo hacia arriba
 const PICK_MARGIN = 2; // margen extra alrededor del personaje fuera del puesto
 const BUBBLE_STATUSES = new Set(['working', 'reviewing']);
 
-/** Caja del bocadillo de un puesto (solo si el agente está working/reviewing). */
-function bubbleBox(agent, origin, scale) {
-  if (!BUBBLE_STATUSES.has(agent.status)) return null;
-  const rect = layoutBubble({
-    text: bubbleText(agent.task, agent.status, BUBBLE.MAX_TEXT_W, scale),
-    headX: origin.x + S.HEAD_DX,
-    headY: origin.y + S.HEAD_DY,
-    scale,
-  });
+/** Caja clicable de un bocadillo ya calculado (con el margen del bob y la colita). */
+function rectBox(rect) {
   return {
     x: rect.x,
     y: rect.y - BOB_PX,
     w: rect.w,
     h: rect.h + BOB_PX + BUBBLE.TAIL_ROWS + 1,
   };
+}
+
+/** Caja del bocadillo de un puesto (solo si el agente está working/reviewing). */
+function bubbleBox(agent, origin, scale) {
+  if (!BUBBLE_STATUSES.has(agent.status)) return null;
+  return rectBox(layoutBubble({
+    text: bubbleText(agent.task, agent.status, BUBBLE.MAX_TEXT_W, scale),
+    headX: origin.x + S.HEAD_DX,
+    headY: origin.y + S.HEAD_DY,
+    scale,
+  }));
 }
 
 /** Cajas de un puesto ocupado (sin bocadillo, que tiene su propia pasada): personaje, escritorio, monitor, nombre. */
@@ -51,9 +55,13 @@ function freeBoxes(pos, name) {
   ];
 }
 
+function inBox(b, x, y) {
+  return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
+}
+
 function inBoxes(boxes, x, y) {
   for (const b of boxes) {
-    if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) return true;
+    if (inBox(b, x, y)) return true;
   }
   return false;
 }
@@ -61,6 +69,7 @@ function inBoxes(boxes, x, y) {
 /**
  * Devuelve el agentId que está bajo el punto `x, y` (coordenadas lógicas 320×240).
  * Recorre los elementos en orden INVERSO al de dibujo del renderer, así gana el que se ve encima:
+ *  0. Bocadillo de speech (CLAUDE), publicado en positions[id].speech: se pinta el último y sustituye al de tarea.
  *  1. Bocadillos de los agentes en puesto working/reviewing (se pintan al final).
  *  2. Caminantes y agentes en sala, por y descendente (el renderer los pinta por y ascendente).
  *  3. Puestos ocupados: personaje, escritorio, monitor y nombre (se pintan primero).
@@ -82,11 +91,19 @@ export function pickAgent(agents, x, y, scale = 1, positions = null) {
   const names = agentNames(agents);
   const { seated } = assignSeatsMemo(agents);
   const atDesk = (agentId) => !positions || !positions.has(agentId) || positions.get(agentId).place === 'desk';
+  const hasSpeech = (agentId) => !!positions?.get(agentId)?.speech;
 
-  // 1. Bocadillos (última pasada de dibujo).
+  // 0. Bocadillo de speech (última pasada de dibujo), esté el agente donde esté.
+  if (positions) {
+    for (const [agentId, pos] of positions) {
+      if (pos.speech && agents.has(agentId) && inBox(rectBox(pos.speech), x, y)) return agentId;
+    }
+  }
+
+  // 1. Bocadillos (última pasada de dibujo); el de tarea no se pinta si el agente tiene speech.
   for (let i = seated.length - 1; i >= 0; i--) {
     const { agentId, agent, index } = seated[i];
-    if (!atDesk(agentId)) continue;
+    if (!atDesk(agentId) || hasSpeech(agentId)) continue;
     const box = bubbleBox(agent, seatPosition(agent.department, index), scale);
     if (box && inBoxes([box], x, y)) return agentId;
   }

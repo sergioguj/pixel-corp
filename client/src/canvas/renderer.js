@@ -5,7 +5,9 @@ import {
 import {
   WIDTH, HEIGHT, LOUNGE, WALLS, ZONES, seatPosition, seatCount, assignSeatsMemo,
 } from './office.js';
-import { BUBBLE, bubbleText, glyphPixel, layoutBubble, popScale, POP_MS } from './bubble.js';
+import {
+  BUBBLE, bubbleText, glyphPixel, layoutBubble, normalizeText, popScale, POP_MS, truncateText,
+} from './bubble.js';
 import { STATION as S, ZONE_ANCHORS } from './anchors.js';
 import { paintShell, paintDecor, paintWalls, paintDoors, paintLoungeFurniture, shadow } from './decor.js';
 import { drawWindow, drawWallClock, drawAlarm, paintRackLeds, drawNightTint, drawGlow } from './ambient.js';
@@ -27,6 +29,9 @@ const HOP_MS = 480;
 const HOP_PX = 3;
 const CONFETTI_N = 36;
 const CONFETTI_WINDOW_MS = 1500; // solo se celebra un "done" recién recibido
+const TURN_WINDOW_MS = 1500; // solo se celebra un turno de CLAUDE recién terminado (turnEndAt)
+const TURN_CHECK_MS = 2000; // cuánto tiempo queda el ✔ sobre la cabeza de CLAUDE
+const SPEAKER_NAME = 'CLAUDE'; // agente de department 'pm' que habla en la consola
 const IDLE_WINDOW_MS = 500;
 const SKY_REFRESH_MS = 1000;
 const MAX_PARTICLES = 240;
@@ -138,6 +143,19 @@ function idleOffset(st, now) {
   return st.seed % 2 ? { hx: 1, hy: 0 } : { hx: 0, hy: -1 };
 }
 
+/** Desplazamiento vertical (px lógicos, hacia arriba) de un salto iniciado en `at`; 0 si ya terminó. */
+function hopPx(at, now) {
+  return now - at < HOP_MS ? -Math.round(Math.sin((Math.PI * (now - at)) / HOP_MS) * HOP_PX) : 0;
+}
+
+/** Agente de department 'pm' llamado CLAUDE (o null). Recorre el Map sin asignar. */
+function findSpeaker(agents, names) {
+  for (const [id, agent] of agents) {
+    if (agent.department === 'pm' && names.get(id) === SPEAKER_NAME) return id;
+  }
+  return null;
+}
+
 /**
  * Bocadillo de cómic: contorno negro 1 px lógico, relleno blanco, colita hacia la cabeza.
  * `grow` < 1 dibuja la versión en pop-in (sin colita ni texto).
@@ -202,6 +220,10 @@ const byY = (a, b) => a.y - b.y;
  * Si se pasa `options.positions` (Map), el renderer lo rellena cada frame con
  * `agentId → { x, y, place }` y borra las entradas de agentes que ya no se dibujan.
  * Respeta prefers-reduced-motion y pausa el bucle si document.hidden.
+ * `options.getSpeech` (opcional) devuelve `{ text, turnEndAt }`: si `text` no es null, el bocadillo
+ * de CLAUDE (agente pm llamado CLAUDE) muestra ese texto en cualquier sitio (puesto, sala o caminando).
+ * Un `turnEndAt` nuevo y reciente (< 1.5 s) hace que CLAUDE salte, suelte confeti y muestre un ✔
+ * unos 2 s (sin confeti ni salto con reduced-motion).
  * La temporada (decoración navideña en diciembre o con ?season=christmas) se reevalúa como mucho
  * una vez por minuto y regenera el fondo si cambia. `options.season` (opcional) la fuerza
  * ('christmas' o null) y se usa en pruebas.
@@ -211,6 +233,10 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
   const ctx = canvas.getContext('2d');
   const forcedSeason = options.season;
   const positions = options.positions ?? null;
+  const getSpeech = typeof options.getSpeech === 'function' ? options.getSpeech : null;
+  let seenTurnEnd; // undefined hasta la primera lectura: el turno ya terminado al arrancar no celebra
+  let speechRaw; // último texto crudo recibido de getSpeech (cacheo de la normalización)
+  let speechClean = null;
   const seasonFor = (date) => (forcedSeason !== undefined ? forcedSeason : currentSeason(date));
   let season = seasonFor(new Date());
   let seasonAt = Date.now();
@@ -289,6 +315,20 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
     layoutScale: 0,
     layoutX: NaN,
     layoutY: NaN,
+    // Bocadillo de speech (solo CLAUDE) y celebración de turno.
+    speechOn: false,
+    speechSrc: null,
+    speechScale: 0,
+    speechText: '',
+    speechCanvas: null,
+    speechPopAt: -Infinity,
+    speechLayout: null,
+    speechLayoutText: '',
+    speechLayoutScale: 0,
+    speechLayoutX: NaN,
+    speechLayoutY: NaN,
+    turnHopAt: -Infinity,
+    turnCheckAt: -Infinity,
     hopAt: -Infinity,
     nextSpark: 0,
     nextSmoke: 0,
@@ -517,10 +557,7 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
         }
     }
 
-    let hop = 0;
-    if (status === 'done' && now - st.hopAt < HOP_MS) {
-      hop = -Math.round(Math.sin((Math.PI * (now - st.hopAt)) / HOP_MS) * HOP_PX);
-    }
+    const hop = (status === 'done' ? hopPx(st.hopAt, now) : 0) + hopPx(st.turnHopAt, now);
 
     shadow(ctx, x + DESK_DX + 2, y + S.SHADOW_DY, S.DESK_W - 4);
     drawCharacter(ctx, spriteCanvas(CHAR_HANDLES[frame][agent.department][st.hairIdx]), x, y + hop, hx, hy);
@@ -570,7 +607,7 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
   /** Caminante o agente en sala: personaje (andando, tumbado, de pie o sentado), props y nombre. */
   const drawFree = (st, t, now) => {
     const x = Math.round(st.x);
-    const y = Math.round(st.y);
+    const y = Math.round(st.y) + hopPx(st.turnHopAt, now);
     const dept = st.agent.department;
     let frame;
     let kind = null;
@@ -610,6 +647,61 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
     ctx.drawImage(st.nameCanvas, nameX, y + S.FREE_NAME_DY);
   };
 
+  /**
+   * Bocadillo de speech (texto de getSpeech) sobre CLAUDE, esté donde esté. Sigue su posición real
+   * (puesto, sala o caminando). Cachea el texto truncado y el layout por (texto, escala, posición).
+   * El pop-in se reinicia al cambiar el texto. Guarda el rect para la flecha de selección.
+   */
+  const drawSpeech = (st, t, now, scale, src) => {
+    const x = Math.round(st.x);
+    const y = Math.round(st.y);
+    if (st.speechSrc !== src || st.speechScale !== scale) {
+      if (st.speechSrc !== src) st.speechPopAt = now;
+      st.speechSrc = src;
+      st.speechScale = scale;
+      st.speechText = truncateText(src, BUBBLE.MAX_TEXT_W, scale);
+      st.speechCanvas = textCanvas(st.speechText, glyphPixel(scale), PALETTE.k);
+    }
+    if (!st.speechLayout || st.speechLayoutText !== st.speechText || st.speechLayoutScale !== scale
+      || st.speechLayoutX !== x || st.speechLayoutY !== y) {
+      st.speechLayout = layoutBubble({
+        text: st.speechText,
+        headX: x + HEAD_DX,
+        headY: y + HEAD_DY,
+        scale,
+      });
+      st.speechLayoutText = st.speechText;
+      st.speechLayoutScale = scale;
+      st.speechLayoutX = x;
+      st.speechLayoutY = y;
+    }
+    const rect = st.speechLayout;
+    const age = now - st.speechPopAt;
+    const grow = age < POP_MS ? popScale(age) : 1;
+    const bob = reduced ? 0 : -(Math.floor(t / BUBBLE_BOB_MS) % 2);
+    paintBubble(ctx, rect, bob, scale, grow, st.speechCanvas);
+    st.rect = rect;
+    st.bob = bob;
+  };
+
+  /** ✔ sobre la cabeza de CLAUDE durante TURN_CHECK_MS tras un turno (en la esquina del bocadillo si lo hay). */
+  const drawTurnCheck = (st, now) => {
+    if (now - st.turnCheckAt >= TURN_CHECK_MS) return;
+    const img = spriteCanvas(ICON_H.check);
+    let ix;
+    let iy;
+    if (st.speechOn) {
+      ix = st.speechLayout.x + st.speechLayout.w - 4;
+      iy = st.speechLayout.y - 4;
+    } else {
+      ix = Math.round(st.x) + HEAD_DX - (img.width >> 1);
+      iy = Math.round(st.y) + HEAD_DY - img.height - 1;
+    }
+    ix = Math.min(Math.max(ix, 0), WIDTH - img.width);
+    iy = Math.max(0, iy);
+    ctx.drawImage(img, ix, iy);
+  };
+
   /** Corchetes amarillos parpadeantes alrededor del personaje y flecha sobre el bocadillo/cabeza. */
   const drawSelection = (st, t) => {
     const x = Math.round(st.x);
@@ -627,7 +719,8 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
     ctx.fillRect(x0, y1, 3, 1); ctx.fillRect(x0, y1 - 2, 1, 3);
     ctx.fillRect(x1 - 2, y1, 3, 1); ctx.fillRect(x1, y1 - 2, 1, 3);
     // Flecha que apunta hacia abajo justo encima del bocadillo (o de la cabeza si no hay).
-    const top = st.place === 'desk' && st.bubbleVisible && st.rect ? st.rect.y + st.bob : y + HEAD_DY;
+    const boxed = st.speechOn || (st.place === 'desk' && st.bubbleVisible && st.rect);
+    const top = boxed ? st.rect.y + st.bob : y + HEAD_DY;
     const ay = top - 4 - (Math.floor(t / BUBBLE_BOB_MS) % 2);
     const ax = x + HEAD_DX;
     if (ay >= 0) {
@@ -646,12 +739,14 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
       st.posFrame = frameNo;
       let p = positions.get(id);
       if (!p) {
-        p = { x: 0, y: 0, place: null };
+        p = { x: 0, y: 0, place: null, speech: null };
         positions.set(id, p);
       }
       p.x = Math.round(st.x);
       p.y = Math.round(st.y);
       p.place = st.place;
+      // Caja del bocadillo de speech (layout del renderer) para el picking; null si no se pinta.
+      p.speech = st.speechOn ? st.speechLayout : null;
     }
     for (const id of positions.keys()) {
       const st = states.get(id);
@@ -725,6 +820,29 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
       }
     }
 
+    // Speech de CLAUDE y celebración al llegar un turnEndAt nuevo y reciente.
+    const speech = getSpeech ? getSpeech() : null;
+    if (speech?.text !== speechRaw) {
+      speechRaw = speech?.text;
+      const clean = typeof speechRaw === 'string' ? normalizeText(speechRaw) : '';
+      speechClean = clean === '' ? null : clean;
+    }
+    const speechSrc = speechClean;
+    const turnEnd = speech?.turnEndAt ?? null;
+    const speakerId = findSpeaker(agents, names);
+    const speakerSt = speakerId === null ? undefined : states.get(speakerId);
+    if (turnEnd !== seenTurnEnd) {
+      const fresh = seenTurnEnd !== undefined && turnEnd !== null && now - turnEnd < TURN_WINDOW_MS;
+      seenTurnEnd = turnEnd;
+      if (fresh && speakerSt) {
+        speakerSt.turnCheckAt = now;
+        if (!reduced) {
+          speakerSt.turnHopAt = now;
+          burstConfetti(Math.round(speakerSt.x) + 8, Math.round(speakerSt.y) + 4);
+        }
+      }
+    }
+
     particles.update(dt);
     ctx.drawImage(background, 0, 0);
 
@@ -789,8 +907,17 @@ export function startRenderer(canvas, getAgents, getScale = () => 1, getSelected
     particles.draw(ctx);
 
     // Pasada final: bocadillos (solo en puesto) por encima de puestos y personajes.
+    // El speech de CLAUDE sustituye a su bocadillo de tarea y va en cualquier sitio.
     for (const st of states.values()) {
-      if (st.place === 'desk' && BUBBLE_STATUSES.has(st.agent.status)) drawBubble(st, t, now, scale);
+      const isSpeaker = st === speakerSt && speechSrc !== null;
+      st.speechOn = isSpeaker;
+      if (isSpeaker) {
+        drawSpeech(st, t, now, scale, speechSrc);
+      } else {
+        st.speechSrc = null;
+        if (st.place === 'desk' && BUBBLE_STATUSES.has(st.agent.status)) drawBubble(st, t, now, scale);
+      }
+      if (st === speakerSt) drawTurnCheck(st, now);
     }
     const selSt = selected !== null ? states.get(selected) : undefined;
     if (selSt && selSt.place) drawSelection(selSt, t);

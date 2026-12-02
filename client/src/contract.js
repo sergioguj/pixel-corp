@@ -90,3 +90,50 @@ export function validateUsage(input) {
     },
   };
 }
+
+/**
+ * Copia intencionada de la regla del servidor para el plan (ventanas 5 h y semanal de la suscripción).
+ * Cada ventana: { usedPercentage >= 0 (puede pasar de 100), resetsAt: epoch en segundos > 0 }.
+ * El plan: { fiveHour, sevenDay, timestamp } con al menos una ventana no null. Sin claves extra.
+ * Ventana ausente = null; sin timestamp se usa Date.now() (igual que el servidor).
+ * @returns {{ ok: true, plan: object } | { ok: false, errors: string[] }}
+ */
+export function validatePlan(input) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, errors: ['el plan debe ser un objeto JSON'] };
+  }
+
+  const errors = [];
+  const { fiveHour = null, sevenDay = null } = input;
+  const timestamp = input.timestamp ?? Date.now();
+  const windows = {};
+
+  for (const [name, win] of [['fiveHour', fiveHour], ['sevenDay', sevenDay]]) {
+    if (win === null) {
+      windows[name] = null;
+      continue;
+    }
+    if (typeof win !== 'object' || Array.isArray(win)) {
+      errors.push(`${name} debe ser un objeto o null`);
+      continue;
+    }
+    const { usedPercentage, resetsAt } = win;
+    if (typeof usedPercentage !== 'number' || !Number.isFinite(usedPercentage) || usedPercentage < 0) {
+      errors.push(`${name}.usedPercentage debe ser un número finito >= 0`);
+    }
+    if (typeof resetsAt !== 'number' || !Number.isFinite(resetsAt) || resetsAt <= 0) {
+      errors.push(`${name}.resetsAt debe ser un número finito > 0 (segundos)`);
+    }
+    windows[name] = { usedPercentage, resetsAt };
+  }
+
+  if (errors.length === 0 && windows.fiveHour === null && windows.sevenDay === null) {
+    errors.push('al menos una ventana (fiveHour o sevenDay) debe ser no null');
+  }
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) {
+    errors.push('timestamp debe ser un número finito (ms)');
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, plan: { fiveHour: windows.fiveHour, sevenDay: windows.sevenDay, timestamp } };
+}

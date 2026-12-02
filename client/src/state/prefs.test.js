@@ -64,8 +64,10 @@ test('pestaña del panel: por defecto oficina, solo acepta pestañas válidas', 
   writePanelTab('tokens', storage);
   assert.equal(storage.map.get(PANEL_TAB_KEY), 'tokens');
   assert.equal(readPanelTab(storage), 'tokens');
+  writePanelTab('plan', storage);
+  assert.equal(readPanelTab(storage), 'plan');
   writePanelTab('chat', storage);
-  assert.equal(readPanelTab(storage), 'tokens');
+  assert.equal(readPanelTab(storage), 'plan');
   storage.setItem(PANEL_TAB_KEY, 'otra');
   assert.equal(readPanelTab(storage), 'office');
   assert.equal(readPanelTab(null), 'office');

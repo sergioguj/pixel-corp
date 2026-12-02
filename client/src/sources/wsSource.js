@@ -2,12 +2,14 @@ export const DEFAULT_WS_URL = 'ws://localhost:3001/ws';
 
 /**
  * Conecta al puente de telemetría y reconecta con backoff exponencial.
- * @param {{ url?: string, onEvent: (ev) => void, onSnapshot: (agents, usage) => void,
- *           onUsage?: (record) => void, onStatus: (online: boolean) => void }} handlers
- * `usage` del snapshot es opcional (servidores antiguos): si falta, se entrega [].
+ * `onSnapshot(agents, usage, plan)`: en servidores antiguos `usage` puede faltar (llega []) y `plan` también (llega null).
+ * `onUsage(record)` y `onPlan(plan)` son opcionales: los mensajes { type: 'usage' } y { type: 'plan' }
+ * no se tratan como eventos de agente.
+ * @param {{ url?: string, onEvent: (ev) => void, onSnapshot: (agents, usage, plan) => void,
+ *           onUsage?: (record) => void, onPlan?: (plan) => void, onStatus: (online: boolean) => void }} handlers
  * @returns {() => void} función para cerrar la conexión y detener reintentos.
  */
-export function connectWs({ url = DEFAULT_WS_URL, onEvent, onSnapshot, onUsage, onStatus }) {
+export function connectWs({ url = DEFAULT_WS_URL, onEvent, onSnapshot, onUsage, onPlan, onStatus }) {
   let socket = null;
   let retryTimer = null;
   let delay = 500;
@@ -42,9 +44,11 @@ export function connectWs({ url = DEFAULT_WS_URL, onEvent, onSnapshot, onUsage, 
         return;
       }
       if (data && data.type === 'snapshot' && Array.isArray(data.agents)) {
-        onSnapshot(data.agents, Array.isArray(data.usage) ? data.usage : []);
+        onSnapshot(data.agents, Array.isArray(data.usage) ? data.usage : [], data.plan ?? null);
       } else if (data && data.type === 'usage') {
         onUsage?.(data.record);
+      } else if (data && data.type === 'plan') {
+        onPlan?.(data.plan);
       } else {
         onEvent(data);
       }

@@ -31,6 +31,22 @@ const SCRIPT = [
   [30, 'docs-1', 'docs', 'idle', 'Esperando tareas'],
 ];
 
+/**
+ * Guion del plan: [segundo, % sesión 5 h, % semanal]. Sube de ~12 % a ~86 % en la sesión
+ * (cruza el 80 % hacia el segundo 24) y de ~40 % a ~47 % en la semanal.
+ */
+const PLAN_SCRIPT = [
+  [0, 12, 40],
+  [6, 35, 41],
+  [12, 58, 42],
+  [18, 71, 44],
+  [24, 81, 46],
+  [30, 86, 47],
+];
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+
 export const DAY_DURATION_S = 30;
 
 // Modelo por tipo de agente; las instancias (`tipo#sufijo`) heredan el de su tipo.
@@ -62,10 +78,13 @@ export function usageIncrement(rnd = Math.random) {
 /**
  * Emite los eventos del guion con el contrato real. Si hay `onUsage`, cada ~1,5 s (a speed=1)
  * emite el registro acumulado de cada agente que esté activo (working, reviewing o error).
- * @param {{ speed?: number, onEvent: (ev) => void, onUsage?: (record) => void, onEnd?: () => void }} opts
+ * Si hay `onPlan`, emite planes de uso simulados; los reinicios son "dentro de unas horas"
+ * (sesión, 2 h 13 min) y "dentro de unos días" (semanal, 3 d 4 h).
+ * @param {{ speed?: number, onEvent: (ev) => void, onUsage?: (record) => void,
+ *           onPlan?: (plan) => void, onEnd?: () => void }} opts
  * @returns {() => void} cancel()
  */
-export function simulateDay({ speed = 1, onEvent, onUsage, onEnd }) {
+export function simulateDay({ speed = 1, onEvent, onUsage, onPlan, onEnd }) {
   // agentId → department de los agentes activos; agentId → consumo acumulado.
   const active = new Map();
   const totals = new Map();
@@ -101,6 +120,19 @@ export function simulateDay({ speed = 1, onEvent, onUsage, onEnd }) {
       }
     }, USAGE_TICK_MS / speed)
     : null;
+
+  if (onPlan) {
+    const base = Date.now();
+    const fiveHourResetS = Math.floor((base + 2 * HOUR_MS + 13 * 60_000) / 1000);
+    const sevenDayResetS = Math.floor((base + 3 * DAY_MS + 4 * HOUR_MS) / 1000);
+    for (const [sec, fiveHourPct, sevenDayPct] of PLAN_SCRIPT) {
+      timers.push(setTimeout(() => onPlan({
+        fiveHour: { usedPercentage: fiveHourPct, resetsAt: fiveHourResetS },
+        sevenDay: { usedPercentage: sevenDayPct, resetsAt: sevenDayResetS },
+        timestamp: Date.now(),
+      }), (sec * 1000) / speed));
+    }
+  }
 
   const stop = () => {
     timers.forEach(clearTimeout);

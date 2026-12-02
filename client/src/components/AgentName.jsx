@@ -1,13 +1,16 @@
-import { memo } from 'react';
-import { splitAgentId } from '../agentId.js';
+import { memo, useContext } from 'react';
+import { nameOf } from '../agentNames.js';
+import { NamesContext } from './NamesContext.js';
 
-/** Id de agente: el tipo ("dev-beta") y el sufijo de instancia ("#be82") en tono tenue. */
+/** Nombre humano ("Bruno") como texto principal y el agentId ("dev-beta#be82") en tono tenue. */
 function AgentName({ agentId, className = 'agent-id' }) {
-  const { type, suffix } = splitAgentId(agentId);
+  const agents = useContext(NamesContext);
+  const name = nameOf(agents, agentId);
+  const human = name.charAt(0) + name.slice(1).toLowerCase();
   return (
     <span className={className} title={agentId}>
-      <span className="id-base">{type}</span>
-      {suffix !== null && <span className="id-suffix">#{suffix}</span>}
+      <span className="id-base">{human}</span>
+      <span className="id-suffix">{agentId}</span>
     </span>
   );
 }

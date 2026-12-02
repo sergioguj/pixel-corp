@@ -10,7 +10,13 @@ import { WIDTH, HEIGHT } from './canvas/office.js';
 import { validateEvent, validateUsage } from './contract.js';
 import { countStatuses } from './state/summary.js';
 import { isSprintDone } from './state/history.js';
-import { initialConsoleState, reduceConsole } from './state/consoleStore.js';
+import {
+  initialConsoleState,
+  reduceConsole,
+  speechOf,
+  answerSummary,
+  planAnswerLabel,
+} from './state/consoleStore.js';
 import {
   createUsageState,
   applyUsage,
@@ -66,6 +72,11 @@ export default function App() {
   // Estado visible para los manejadores (sin reconstruirlos): decide si una acción local tiene sentido.
   const consoleStateRef = useRef(consoleState);
   consoleStateRef.current = consoleState;
+  // getSpeech para startRenderer
+  const speechRef = useRef({ text: null, turnEndAt: null });
+  useEffect(() => {
+    speechRef.current = speechOf(consoleState);
+  }, [consoleState]);
 
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
@@ -152,7 +163,7 @@ export default function App() {
       () => agentsRef.current,
       () => scaleRef.current,
       () => selectedRef.current,
-      { positions: positionsRef.current },
+      { positions: positionsRef.current, getSpeech: () => speechRef.current },
     ),
     [],
   );
@@ -298,6 +309,47 @@ export default function App() {
     dispatchConsole({ type: '@answer', id, allow });
   }, []);
 
+  // Peticiones de pregunta y plan: el progreso local va al store; la respuesta final se envía una vez.
+  const updateAsk = useCallback((ask) => dispatchConsole({ type: '@askUpdate', ask }), []);
+
+  const answerQuestion = useCallback((id, answers) => {
+    if (consoleStateRef.current.role === readonly) return;
+    consoleRef.current?.send({ type: answer, id, answers });
+    dispatchConsole({ type: '@askDone', id, answer: answerSummary(answers) });
+  }, []);
+
+  // Cancelar una pregunta se envía como denegación del permiso (allow:false).
+  const cancelQuestion = useCallback((id) => {
+    if (consoleStateRef.current.role === readonly) return;
+    consoleRef.current?.send({ type: 'permission', id, allow: false });
+    dispatchConsole({ type: '@askDone', id, answer: 'cancelada' });
+  }, []);
+
+  const decidePlan = useCallback((id, approve, mode, feedback) => {
+    if (consoleStateRef.current.role === 'readonly') return;
+    const msg = { type: 'planDecision', id, approve };
+    if (approve && mode) msg.mode = mode;
+    if (!approve && feedback) msg.feedback = feedback;
+    consoleRef.current?.send(msg);
+    if (approve && mode) {
+      // El modo elegido al aprobar pasa a ser la preferencia, como si se hubiera cambiado en el menú.
+      writeConsoleMode(mode);
+      dispatchConsole({ type: '@mode', mode });
+    }
+    dispatchConsole({ type: '@askDone', id, answer: planAnswerLabel(approve, mode, feedback) });
+  }, []);
+
+  const dismissOffer = useCallback(() => dispatchConsole({ type: '@offerDone' }), []);
+
+  const compactConsole = useCallback(() => {
+    const current = consoleStateRef.current;
+    if (current.role === 'readonly' || current.busy || !current.connected || current.enabled !== true) return;
+    if (consoleRef.current?.send({ type: 'compact' })) dispatchConsole({ type: '@compactSent' });
+  }, []);
+
+  const nextBeat = useCallback(() => dispatchConsole({ type: '@advanceBeat' }), []);
+  const skipBeats = useCallback(() => dispatchConsole({ type: '@skipToLast' }), []);
+
   const resetConsole = useCallback(() => {
     if (consoleStateRef.current.role === 'readonly') return;
     consoleRef.current?.send({ type: 'reset' });
@@ -405,6 +457,14 @@ export default function App() {
           onMode={setConsoleMode}
           onPermission={answerPermission}
           onReset={resetConsole}
+          onCompact={compactConsole}
+          onDismissOffer={dismissOffer}
+          onUpdateAsk={updateAsk}
+          onAnswerQuestion={answerQuestion}
+          onCancelQuestion={cancelQuestion}
+          onPlanDecision={decidePlan}
+          onNextBeat={nextBeat}
+          onSkipBeats={skipBeats}
         />
 
         <Toasts toasts={toasts} onDismiss={dismissToast} />

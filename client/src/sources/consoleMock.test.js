@@ -79,3 +79,82 @@ test('mock: interrupt corta el turno en curso', async () => {
   assert.equal(c.messages.filter((m) => m.type === 'say' && m.role === 'claude').length, 0);
   mock.close();
 });
+
+test('mock: la respuesta de CLAUDE llega en streaming: sayStart, deltas y say final con el mismo id', async () => {
+  const c = collector();
+  const mock = createConsoleMock({ onMessage: c.onMessage, onStatus: () => {}, mode: 'auto' });
+  await c.waitFor((m) => m.type === 'hello');
+  mock.send({ type: 'prompt', text: 'hola' });
+  await c.waitFor((m) => m.type === 'turnEnd');
+  const start = c.messages.find((m) => m.type === 'sayStart');
+  const deltas = c.messages.filter((m) => m.type === 'sayDelta' && m.id === start.id);
+  const final = c.messages.find((m) => m.type === 'say' && m.role === 'claude');
+  assert.ok(deltas.length > 1);
+  assert.equal(final.id, start.id);
+  assert.equal(deltas.map((d) => d.text).join(''), final.text);
+  // Los fragmentos y el final llegan antes del turnEnd y las herramientas varias veces por turno.
+  assert.ok(c.messages.indexOf(final) < c.messages.findIndex((m) => m.type === 'turnEnd'));
+  assert.equal(c.messages.filter((m) => m.type === 'tool').length, 3);
+  // El historial solo guarda lo final: sayStart/sayDelta no entran en hello.
+  mock.close();
+});
+
+test('mock: una pregunta se responde con answer y el turno sigue con el resumen', async () => {
+  const c = collector();
+  const mock = createConsoleMock({ onMessage: c.onMessage, onStatus: () => {}, mode: 'auto' });
+  await c.waitFor((m) => m.type === 'hello');
+  mock.send({ type: 'prompt', text: 'hazme una pregunta' });
+  const q = await c.waitFor((m) => m.type === 'question');
+  assert.equal(q.questions.length, 2);
+  assert.equal(q.questions[1].multiSelect, true);
+  assert.equal(mock.send({ type: 'answer', id: q.id, answers: { [q.questions[0].question]: 'Solo App.jsx' } }), true);
+  const end = await c.waitFor((m) => m.type === 'turnEnd');
+  assert.equal(end.ok, true);
+  assert.ok(c.messages.some((m) => m.type === 'askResolved' && m.id === q.id));
+  mock.close();
+});
+
+test('mock: cancelar una pregunta con permission allow:false cierra el turno', async () => {
+  const c = collector();
+  const mock = createConsoleMock({ onMessage: c.onMessage, onStatus: () => {}, mode: 'auto' });
+  await c.waitFor((m) => m.type === 'hello');
+  mock.send({ type: 'prompt', text: 'pregunta algo' });
+  const q = await c.waitFor((m) => m.type === 'question');
+  assert.equal(mock.send({ type: 'permission', id: q.id, allow: false }), true);
+  await c.waitFor((m) => m.type === 'turnEnd');
+  mock.close();
+});
+
+test('mock: planReview aprobado con modo y compact baja la memoria', async () => {
+  const c = collector();
+  const mock = createConsoleMock({ onMessage: c.onMessage, onStatus: () => {}, mode: 'manual' });
+  await c.waitFor((m) => m.type === 'hello');
+  mock.send({ type: 'prompt', text: 'muéstrame un plan' });
+  const plan = await c.waitFor((m) => m.type === 'planReview');
+  assert.ok(plan.plan.length > 0);
+  mock.send({ type: 'planDecision', id: plan.id, approve: true, mode: 'acceptEdits' });
+  await c.waitFor((m) => m.type === 'turnEnd');
+  assert.ok(c.messages.some((m) => m.type === 'mode' && m.mode === 'acceptEdits'));
+
+  const before = c.messages.filter((m) => m.type === 'context').at(-1).usedTokens;
+  assert.equal(mock.send({ type: 'compact' }), true);
+  await c.waitFor((m) => m.type === 'turnEnd' && c.messages.filter((x) => x.type === 'turnEnd').length === 2);
+  const after = c.messages.filter((m) => m.type === 'context').at(-1).usedTokens;
+  assert.ok(after < before);
+  assert.ok(c.messages.some((m) => m.type === 'say' && m.role === 'system'));
+  mock.close();
+});
+
+test('mock: la memoria cruza el 70 % tras varios turnos', async () => {
+  const c = collector();
+  const mock = createConsoleMock({ onMessage: c.onMessage, onStatus: () => {}, mode: 'auto' });
+  await c.waitFor((m) => m.type === 'hello');
+  for (let i = 0; i < 3; i++) {
+    mock.send({ type: 'prompt', text: `turno ${i}` });
+    const target = i + 1;
+    await c.waitFor((m) => m.type === 'turnEnd' && c.messages.filter((x) => x.type === 'turnEnd').length >= target);
+  }
+  const last = c.messages.filter((m) => m.type === 'context').at(-1);
+  assert.ok(last.usedTokens / last.maxTokens > 0.7);
+  mock.close();
+});

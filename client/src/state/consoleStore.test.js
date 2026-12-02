@@ -5,6 +5,10 @@ import {
   reduceConsole,
   initialConsoleState,
   currentDialog,
+  cleanDialogText,
+  splitCodeBlocks,
+  firstSentence,
+  speechOf,
   paginate,
   wrapLines,
   nextMode,
@@ -101,8 +105,9 @@ test('el eco del prompt del servidor no duplica el mensaje local', () => {
 test('ask queda pendiente hasta askResolved o respuesta local', () => {
   const asked = applyConsoleMessage(initialConsoleState(), { type: 'ask', id: 7, tool: 'Bash', input: 'npm test' });
   assert.equal(asked.pendingAsk.id, 7);
-  assert.equal(asked.pendingAsk.text, 'CLAUDE quiere usar Bash: npm test. ¿Permitir?');
-  assert.equal(currentDialog(asked).text, 'CLAUDE quiere usar Bash: npm test. ¿Permitir?');
+  assert.equal(asked.pendingAsk.text, 'Quiero ejecutar `npm test`. ¿Me dejas?');
+  assert.equal(currentDialog(asked).text, 'Quiero ejecutar npm test. ¿Me dejas?');
+  assert.equal(currentDialog(asked).interactive, 'permission');
 
   const answered = reduceConsole(asked, { type: '@answer', id: 7, allow: false });
   assert.equal(answered.pendingAsk, null);
@@ -148,7 +153,9 @@ test('currentDialog: saludo, última frase de CLAUDE y "Trabajando en ello…" m
   assert.equal(currentDialog(initial).text, GREETING);
 
   const sent = reduceConsole(initial, { type: '@prompt', text: 'hola' });
-  assert.equal(currentDialog(sent).text, 'Trabajando en ello…');
+  assert.equal(currentDialog(sent).text, '');
+  assert.equal(currentDialog(sent).thinking, true);
+  assert.equal(currentDialog(sent).speaker, 'CLAUDE');
 
   const replied = apply(sent, { type: 'say', role: 'claude', text: 'Aquí estoy.' }, { type: 'turnEnd', ok: true });
   assert.equal(currentDialog(replied).text, 'Aquí estoy.');
@@ -217,4 +224,157 @@ test('dedupe del eco: el eco del servidor confirma sin duplicar el mensaje', () 
   const echoed = applyConsoleMessage(sent, { type: 'say', role: 'user', text: 'hola' });
   assert.equal(echoed.messages.length, 1);
   assert.equal(echoed.optimisticId, null);
+});
+
+const stream = (state, id, text) => applyConsoleMessage(state, { type: 'sayDelta', id, text });
+const beatText = (state) => currentDialog(state).text;
+
+test('cola: dos beats completos no se pisan y salen en orden', () => {
+  const state = apply(initialConsoleState(),
+    { type: 'say', role: 'claude', text: 'Primero.' },
+    { type: 'say', role: 'claude', text: 'Segundo.' },
+  );
+  assert.equal(beatText(state), 'Primero.');
+  const next = reduceConsole(state, { type: '@advanceBeat' });
+  assert.equal(beatText(next), 'Segundo.');
+  assert.equal(currentDialog(next).hasNext, false);
+});
+
+test('cola: un beat en streaming crece con los deltas y no se da por terminado sin say final', () => {
+  let state = apply(initialConsoleState(), { type: 'sayStart', id: 'a' });
+  state = stream(state, 'a', 'Hola ');
+  state = stream(state, 'a', 'mundo.');
+  assert.equal(beatText(state), 'Hola mundo.');
+  assert.equal(currentDialog(state).final, false);
+  // Un @advanceBeat sobre un beat que aún crece no lo quita de la cola.
+  assert.equal(reduceConsole(state, { type: '@advanceBeat' }), state);
+  state = stream(state, 'a', ' Seguimos.');
+  assert.equal(beatText(state), 'Hola mundo. Seguimos.');
+});
+
+test('cola: el say final reemplaza el texto acumulado y cierra el beat', () => {
+  let state = apply(initialConsoleState(), { type: 'sayStart', id: 'a' });
+  state = stream(state, 'a', 'Hola ');
+  state = stream(state, 'a', 'wor');
+  state = applyConsoleMessage(state, { type: 'say', role: 'claude', text: 'Hola **mundo**.', id: 'a' });
+  assert.equal(state.messages.filter((m) => m.kind === 'say').length, 1);
+  assert.equal(state.messages[0].text, 'Hola **mundo**.');
+  assert.equal(currentDialog(state).final, true);
+  assert.equal(beatText(state), 'Hola mundo.');
+});
+
+test('cola: un say sin sayStart previo es un mensaje completo', () => {
+  const state = applyConsoleMessage(initialConsoleState(), { type: 'say', role: 'claude', text: 'Completo.' });
+  assert.equal(currentDialog(state).final, true);
+  assert.equal(state.queue.length, 1);
+});
+
+test('cola: @prompt descarta los beats pendientes de turnos anteriores', () => {
+  let state = apply(initialConsoleState(), { type: 'say', role: 'claude', text: 'Uno.' }, { type: 'say', role: 'claude', text: 'Dos.' }, { type: 'turnEnd', ok: true });
+  assert.equal(state.queue.length, 2);
+  state = reduceConsole(state, { type: '@prompt', text: 'nuevo' });
+  assert.deepEqual(state.queue, []);
+  assert.equal(currentDialog(state).thinking, true);
+});
+
+test('cola: @skipToLast salta al último beat visible', () => {
+  const state = apply(initialConsoleState(), { type: 'say', role: 'claude', text: 'A.' }, { type: 'say', role: 'claude', text: 'B.' }, { type: 'say', role: 'claude', text: 'C.' });
+  const skipped = reduceConsole(state, { type: '@skipToLast' });
+  assert.equal(beatText(skipped), 'C.');
+  assert.equal(skipped.queue.length, 1);
+});
+
+test('vacío: un sayStart sin texto que nunca recibe say final no bloquea la cola ni se muestra', () => {
+  let state = apply(initialConsoleState(), { type: 'say', role: 'claude', text: 'Antes.' });
+  state = applyConsoleMessage(state, { type: 'sayStart', id: 'vacio' });
+  state = stream(state, 'vacio', '  ');
+  // El beat vacío no se muestra: sigue visible el anterior y no hay "hasNext" fantasma.
+  assert.equal(beatText(state), 'Antes.');
+  assert.equal(currentDialog(state).hasNext, false);
+  // Un beat posterior sí sale aunque el vacío siga abierto.
+  state = applyConsoleMessage(state, { type: 'say', role: 'claude', text: 'Después.' });
+  const advanced = reduceConsole(state, { type: '@advanceBeat' });
+  assert.equal(beatText(advanced), 'Después.');
+});
+
+test('vacío: turnEnd descarta el beat abierto sin texto y consolida el que sí lo tiene', () => {
+  let state = apply(initialConsoleState(), { type: 'busy', busy: true });
+  state = applyConsoleMessage(state, { type: 'sayStart', id: 'vacio' });
+  state = applyConsoleMessage(state, { type: 'sayStart', id: 'con' });
+  state = stream(state, 'con', 'Texto sin final');
+  state = applyConsoleMessage(state, { type: 'turnEnd', ok: true });
+  assert.equal(state.messages.some((m) => m.sid === 'vacio'), false);
+  assert.equal(state.messages.some((m) => m.streaming), false);
+  assert.deepEqual(state.queue.map((id) => state.messages.find((m) => m.id === id).text), ['Texto sin final']);
+  assert.equal(currentDialog(state).final, true);
+  assert.equal(currentDialog(state).thinking, false);
+});
+
+test('vacío: turnEnd sin nada visible descarta el beat vacío y el diálogo vuelve a la última frase', () => {
+  let state = apply(initialConsoleState(), { type: 'say', role: 'claude', text: 'Hecho.' });
+  state = reduceConsole(state, { type: '@prompt', text: 'x' });
+  state = applyConsoleMessage(state, { type: 'sayStart', id: 'vacio' });
+  state = applyConsoleMessage(state, { type: 'turnEnd', ok: true });
+  assert.equal(state.messages.some((m) => m.sid === 'vacio'), false);
+  assert.equal(currentDialog(state).text, 'Hecho.');
+});
+
+test('cleanDialogText quita markdown y resume los bloques de código', () => {
+  assert.equal(cleanDialogText('**negrita** y __otra__'), 'negrita y otra');
+  assert.equal(cleanDialogText('usa `npm test` ya'), 'usa npm test ya');
+  assert.equal(cleanDialogText('# Título\n> cita'), 'Título\ncita');
+  assert.equal(cleanDialogText('- uno\n* dos'), '• uno\n• dos');
+  assert.equal(cleanDialogText('mira [la doc](https://x.dev) ya'), 'mira la doc ya');
+  assert.equal(cleanDialogText('antes\n```js\na()\nb()\n```\ndespués'), 'antes\n[código: 2 líneas · ver historial]\ndespués');
+  assert.equal(cleanDialogText('x\n```\nsin cerrar\nmás'), 'x\n[código: 2 líneas · ver historial]');
+  assert.equal(cleanDialogText('snake_case se mantiene'), 'snake_case se mantiene');
+});
+
+test('splitCodeBlocks separa texto y código para el historial', () => {
+  assert.deepEqual(splitCodeBlocks('hola\n```py\nx=1\n```\nfin'), [
+    { type: 'text', text: 'hola' },
+    { type: 'code', lang: 'py', text: 'x=1' },
+    { type: 'text', text: 'fin' },
+  ]);
+  assert.deepEqual(splitCodeBlocks('```\nabierto'), [{ type: 'code', lang: '', text: 'abierto' }]);
+});
+
+test('firstSentence: primera frase, sin cortar "App.jsx" y con tope de 60 caracteres', () => {
+  assert.equal(firstSentence('Miro App.jsx ahora. Luego sigo.'), 'Miro App.jsx ahora.');
+  assert.equal(firstSentence('   '), null);
+  const long = firstSentence('a'.repeat(100));
+  assert.equal(long.length, 60);
+  assert.ok(long.endsWith('…'));
+});
+
+test('speechOf: frase del beat visible de CLAUDE, ticker en curso y turnEnd', () => {
+  const idle = speechOf(initialConsoleState());
+  assert.equal(idle.text, 'Hola, soy CLAUDE.');
+  assert.equal(idle.turnEndAt, null);
+
+  // Turno en curso sin texto todavía: nada que decir.
+  const user = apply(initialConsoleState(), { type: 'busy', busy: true }, { type: 'say', role: 'user', text: 'hola' });
+  assert.equal(speechOf(user).text, null);
+
+  const sys = applyConsoleMessage(initialConsoleState(), { type: 'error', message: 'fallo' });
+  assert.equal(speechOf(sys).text, null);
+
+  const tool = applyConsoleMessage(initialConsoleState(), { type: 'tool', name: 'Read', input: 'client/src/App.jsx' });
+  assert.equal(speechOf(tool).text, 'Leyendo App.jsx…');
+
+  const done = apply(initialConsoleState(), { type: 'say', role: 'claude', text: 'Listo. Todo bien.' }, { type: 'turnEnd', ok: true });
+  assert.equal(speechOf(done).text, 'Listo.');
+  assert.equal(typeof speechOf(done).turnEndAt, 'number');
+
+  const failed = applyConsoleMessage(initialConsoleState(), { type: 'turnEnd', ok: false });
+  assert.equal(failed.turnEndAt, null);
+});
+
+test('hello: el historial no se reproduce como diálogo', () => {
+  const state = applyConsoleMessage(initialConsoleState(), { type: 'hello', enabled: true, busy: false, history: [
+    { type: 'say', role: 'claude', text: 'Antiguo.' },
+  ] });
+  assert.deepEqual(state.queue, []);
+  assert.equal(currentDialog(state).text, 'Antiguo.');
+  assert.equal(currentDialog(state).instant, true);
 });

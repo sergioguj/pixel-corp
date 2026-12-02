@@ -730,13 +730,30 @@ body { -webkit-font-smoothing: none; }
   overflow-wrap: anywhere;
 }
 .dialog-caret { color: var(--accent); animation: blink 0.8s steps(2) infinite; }
+/* Indicador de "hay más": ▼ con pista "⏎ continuar" y barra pixel fina de auto-avance debajo. */
 .dialog-more {
   position: absolute;
   right: 10px;
   bottom: 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
   color: var(--accent);
-  animation: blink 0.8s steps(2) infinite;
 }
+.dialog-more-row { display: flex; align-items: center; gap: 6px; }
+.dialog-more-row > span:last-child { animation: blink 0.8s steps(2) infinite; }
+.dialog-hint { font-size: 10px; letter-spacing: 1px; color: var(--muted); }
+.dialog-timer {
+  display: block;
+  width: 56px;
+  height: 3px;
+  background: #000;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.dialog-timer-fill { display: block; height: 100%; background: var(--accent); }
+/* CLAUDE "pensando": puntos parpadeantes mientras no hay texto visible. */
+.dialog-thinking { color: var(--accent); animation: blink 1s steps(2) infinite; }
 
 /* Historial (ampliada). */
 .console-log {
@@ -760,6 +777,19 @@ body { -webkit-font-smoothing: none; }
 .msg-tool { color: var(--muted); font-style: italic; }
 .msg-ask { color: var(--red-text); }
 .msg-ask em { color: var(--text); font-style: normal; font-weight: bold; }
+.msg-para { white-space: pre-wrap; }
+.msg-code {
+  margin: 4px 0;
+  padding: 6px 8px;
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre;
+  overflow-x: auto;
+  color: var(--text);
+  background: #000;
+  border: 1px solid var(--line);
+}
 
 /* Entrada de prompt. */
 .console-input {
@@ -787,6 +817,52 @@ body { -webkit-font-smoothing: none; }
 .console-send.is-stop:hover { background: #ff5a62; }
 .console-send:disabled { opacity: 0.5; cursor: not-allowed; }
 .console-hint { grid-column: 1 / -1; margin: 0; font-size: 11px; color: var(--muted); }
+
+/* Ticker de herramientas: línea de estado encima del campo, fuera del diálogo. */
+.console-ticker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 1.4em;
+  margin: 0;
+  font-size: 12px;
+  color: var(--cyan);
+}
+.console-ticker:not(.is-on) { visibility: hidden; }
+.ticker-spinner { width: 9px; height: 9px; image-rendering: pixelated; flex: none; }
+.ticker-done { color: var(--qa); }
+
+/* Memoria de la conversación: barra EXP segmentada (verde <50 %, amarillo 50–70 %, rojo >70 %). */
+.memory {
+  --mem: var(--qa);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: var(--muted);
+}
+.memory.is-warn { --mem: var(--accent); }
+.memory.is-danger { --mem: var(--red-text); }
+.memory-bar {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  background: #000;
+  border: 2px solid var(--line);
+}
+.memory-seg { display: block; width: 7px; height: 10px; background: #1d2036; }
+.memory-seg.is-on { background: var(--mem); }
+.memory-pct { min-width: 3.5em; font-weight: bold; color: var(--mem); }
+
+/* Preguntas y plan: multiselección, rótulo del diálogo y textarea en modo respuesta. */
+.choice-check { font-family: Consolas, "Courier New", monospace; color: var(--muted); }
+.choice-check.is-on { color: var(--qa); }
+.choice-help { margin: 0; padding: 0 8px 2px; font-size: 11px; color: var(--muted); }
+.dialog-tag { color: var(--cyan); letter-spacing: 1px; }
+.console-textarea.is-answer { border-color: var(--accent); }
+.msg-plan-head { color: var(--cyan); font-weight: bold; font-size: 11px; letter-spacing: 1px; }
+.msg-answer { color: var(--text); font-style: normal; font-weight: bold; }
 
 /* Solo para lectores de pantalla: texto que se anuncia pero no se ve. */
 .sr-only {

@@ -3,8 +3,11 @@ import { useEffect, useRef, useState } from 'react';
 /**
  * Menú de elección estilo RPG: cursor ▶ en la opción activa.
  * Flechas (o ←/→) mueven, Inicio/Fin saltan, Enter o Espacio eligen, Esc cancela.
- * @param {{ options: { value: any, label: string, hint?: string }[], selected?: any,
+ * Multiselección (`multi`): Espacio marca/desmarca [x] (`onToggle`), Enter confirma (`onConfirm`);
+ * una opción con `other: true` se elige con Enter (`onChoose`), no se marca.
+ * @param {{ options: { value: any, label: string, hint?: string, other?: boolean }[], selected?: any,
  *           initialIndex?: number, onChoose: (value: any) => void, onCancel?: () => void,
+ *           multi?: boolean, checked?: any[], onToggle?: (value: any) => void, onConfirm?: () => void,
  *           label: string, inline?: boolean, autoFocus?: boolean, className?: string }} props
  */
 export default function ChoiceMenu({
@@ -13,6 +16,10 @@ export default function ChoiceMenu({
   initialIndex,
   onChoose,
   onCancel,
+  multi = false,
+  checked = [],
+  onToggle,
+  onConfirm,
   label,
   inline = false,
   autoFocus = false,
@@ -55,6 +62,17 @@ export default function ChoiceMenu({
         e.preventDefault();
         focusItem(count - 1);
         break;
+      case ' ':
+        if (!multi) break;
+        e.preventDefault();
+        if (!options[active].other) onToggle?.(options[active].value);
+        break;
+      case 'Enter':
+        if (!multi) break;
+        e.preventDefault();
+        if (options[active].other) onChoose(options[active].value);
+        else onConfirm?.();
+        break;
       case 'Escape':
         if (onCancel) {
           // Evita que Esc llegue al listener global (deseleccionar agente).
@@ -68,6 +86,17 @@ export default function ChoiceMenu({
     }
   };
 
+  // Con ratón, en multiselección el clic marca. Las pulsaciones de teclado (detail 0) las gestiona onKeyDown.
+  const onItemClick = (option, e) => {
+    if (!multi) {
+      onChoose(option.value);
+      return;
+    }
+    if (e.detail === 0) return;
+    if (option.other) onChoose(option.value);
+    else onToggle?.(option.value);
+  };
+
   return (
     <div
       role="menu"
@@ -77,6 +106,11 @@ export default function ChoiceMenu({
     >
       {options.map((option, i) => {
         const isActive = i === active;
+        const isChecked = multi && checked.includes(option.value);
+        let role = 'menuitem';
+        if (multi) role = 'menuitemcheckbox';
+        else if (hasSelection) role = 'menuitemradio';
+        const ariaChecked = multi ? isChecked : hasSelection ? option.value === selected : undefined;
         return (
           <button
             key={String(option.value)}
@@ -84,15 +118,20 @@ export default function ChoiceMenu({
               itemRefs.current[i] = el;
             }}
             type="button"
-            role={hasSelection ? 'menuitemradio' : 'menuitem'}
-            aria-checked={hasSelection ? option.value === selected : undefined}
+            role={role}
+            aria-checked={ariaChecked}
             tabIndex={isActive ? 0 : -1}
             className={`choice-item${isActive ? ' is-active' : ''}`}
             onFocus={() => setActive(i)}
-            onClick={() => onChoose(option.value)}
+            onClick={(e) => onItemClick(option, e)}
           >
             <span className="choice-cursor" aria-hidden="true">▶</span>
-            <span className="choice-label">{option.label}</span>
+            <span className="choice-label">
+              {multi && !option.other && (
+                <span className={`choice-check${isChecked ? ' is-on' : ''}`} aria-hidden="true">{isChecked ? '[x] ' : '[ ] '}</span>
+              )}
+              {option.label}
+            </span>
             {option.hint && <span className="choice-hint">{option.hint}</span>}
           </button>
         );

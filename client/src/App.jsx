@@ -38,6 +38,7 @@ import Header from './components/Header.jsx';
 import ConsoleDock from './components/console/ConsoleDock.jsx';
 import DayProgress from './components/DayProgress.jsx';
 import Stage from './components/Stage.jsx';
+import { useCamera } from './components/useCamera.js';
 import SummaryPanel from './components/SummaryPanel.jsx';
 import AgentList from './components/AgentList.jsx';
 import AgentDetail from './components/AgentDetail.jsx';
@@ -88,7 +89,9 @@ export default function App() {
   selectedRef.current = selected;
 
   const canvasRef = useRef(null);
+  const screenRef = useRef(null);
   const stageRef = useRef(null);
+  const camera = useCamera({ screenRef, canvasRef, scale });
   const cancelSimRef = useRef(null);
   const simulatingRef = useRef(false);
   simulatingRef.current = simulating;
@@ -356,19 +359,24 @@ export default function App() {
     dispatchConsole({ type: '@clear' });
   }, []);
 
-  // Coordenadas lógicas (WIDTH×HEIGHT) a partir de un evento de puntero sobre el canvas.
-  const toLogical = (clientX, clientY) => {
-    const rect = canvasRef.current.getBoundingClientRect();
-    const s = scaleRef.current;
-    return { x: (clientX - rect.left) / s, y: (clientY - rect.top) / s };
-  };
-
+  // Clic: tras un paneo (arrastre) el click no cuenta como selección.
   const handleCanvasClick = useCallback((e) => {
-    const { x, y } = toLogical(e.clientX, e.clientY);
+    if (camera.consumeDrag()) return;
+    const { x, y } = camera.toLogical(e.clientX, e.clientY);
     setSelectedId(pickAgent(agentsRef.current, x, y, scaleRef.current, positionsRef.current));
-  }, []);
+  }, [camera]);
+
+  // Doble clic sobre un agente: acerca a 3× centrado en su posición.
+  const handleCanvasDoubleClick = useCallback((e) => {
+    const { x, y } = camera.toLogical(e.clientX, e.clientY);
+    const id = pickAgent(agentsRef.current, x, y, scaleRef.current, positionsRef.current);
+    if (!id) return;
+    const p = positionsRef.current.get(id);
+    if (p) camera.focus(p.x, p.y, 3);
+  }, [camera]);
 
   // Hover: pickAgent a lo sumo una vez por frame; el cursor se cambia sin re-render de React.
+  // Cursor vacío (inline) = el CSS decide (grab/default según el zoom).
   const handleCanvasMove = useCallback((e) => {
     hoverPoint.current = { x: e.clientX, y: e.clientY };
     if (hoverFrame.current) return;
@@ -377,16 +385,16 @@ export default function App() {
       const canvas = canvasRef.current;
       const pt = hoverPoint.current;
       if (!canvas || !pt) return;
-      const { x, y } = toLogical(pt.x, pt.y);
+      const { x, y } = camera.toLogical(pt.x, pt.y);
       const hit = pickAgent(agentsRef.current, x, y, scaleRef.current, positionsRef.current);
-      canvas.style.cursor = hit ? 'pointer' : 'default';
+      canvas.style.cursor = hit ? 'pointer' : '';
     });
-  }, []);
+  }, [camera]);
 
   const handleCanvasLeave = useCallback(() => {
     cancelAnimationFrame(hoverFrame.current);
     hoverFrame.current = 0;
-    if (canvasRef.current) canvasRef.current.style.cursor = 'default';
+    if (canvasRef.current) canvasRef.current.style.cursor = '';
   }, []);
 
   return (
@@ -406,10 +414,16 @@ export default function App() {
           <Stage
             stageRef={stageRef}
             canvasRef={canvasRef}
+            screenRef={screenRef}
             width={WIDTH * scale}
             height={HEIGHT * scale}
             crt={crt}
+            zoom={camera.zoom}
+            onZoomIn={camera.zoomIn}
+            onZoomOut={camera.zoomOut}
+            onZoomReset={camera.reset}
             onClick={handleCanvasClick}
+            onDoubleClick={handleCanvasDoubleClick}
             onMouseMove={handleCanvasMove}
             onMouseLeave={handleCanvasLeave}
           />

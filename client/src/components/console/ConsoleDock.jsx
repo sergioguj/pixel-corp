@@ -25,10 +25,15 @@ const isHoldKey = (key) => key === 'Enter' || key === ' ';
 const TEXT_FIELDS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 const CONTROLS = 'button, a, input, select, textarea, [role="menu"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]';
 
+/** Campo de texto editable (las teclas de escritura son suyas, incluido Shift+Enter). */
+function isTextTarget(target) {
+  return target instanceof Element && (TEXT_FIELDS.has(target.tagName) || target.isContentEditable);
+}
+
 /** Foco en un campo de texto, un control o un menú: ahí las teclas son suyas. */
 function isControlTarget(target) {
   if (!(target instanceof Element)) return false;
-  if (TEXT_FIELDS.has(target.tagName) || target.isContentEditable) return true;
+  if (isTextTarget(target)) return true;
   return target.closest(CONTROLS) !== null;
 }
 
@@ -163,6 +168,11 @@ export default function ConsoleDock({
       if (e.key === 'Escape') {
         if (target instanceof Element && target.closest('[role="menu"]')) return;
         escapeRef.current?.();
+        return;
+      }
+      // Enter/Espacio mantenidos sobre un botón o un menú no deben repetir su clic nativo.
+      if (e.repeat && isHoldKey(e.key) && isControlTarget(target) && !isTextTarget(target)) {
+        e.preventDefault();
         return;
       }
       if (!ADVANCE_KEYS.has(e.key) || isControlTarget(target)) return;

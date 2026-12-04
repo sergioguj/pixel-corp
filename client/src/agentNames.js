@@ -8,6 +8,7 @@ export const ROSTER = {
   'dev-alpha': ['ALBA', 'ANDRES', 'ADA'],
   'dev-beta': ['BRUNO', 'BERTA', 'BLAS'],
   'qa-1': ['QUINO', 'QUELA', 'KIKO'],
+  'review-1': ['ROSA', 'RAUL', 'RITA'],
   'docs-1': ['DIANA', 'DARIO', 'DORA'],
 };
 

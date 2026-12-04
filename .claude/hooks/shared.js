@@ -5,6 +5,7 @@ const AGENT_DEPARTMENTS = {
   'dev-alpha': 'engineering',
   'dev-beta': 'engineering',
   'qa-1': 'qa',
+  'review-1': 'qa',
   'docs-1': 'docs',
 };
 

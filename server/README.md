@@ -163,7 +163,8 @@ Los modos `bypassPermissions` y `dontAsk` no se exponen. La preferencia de modo 
 - El cliente se conecta a `ws://localhost:3001/console`. El servidor solo acepta el upgrade si el `Origin` está permitido (en otro caso, 403).
 - Un único cliente controla la consola: el primero conectado. Los demás reciben los mensajes en modo solo lectura.
 - `server/src/consoleSession.js` mantiene una sesión con `@anthropic-ai/claude-agent-sdk`, con `cwd` en la raíz del repositorio. Así se cargan los hooks del proyecto.
-- Mensajes del servidor: `hello`, `busy`, `context`, `sayStart`/`sayDelta`/`say` (texto), `tool`, `ask`, `question`, `planReview`, `askResolved`, `mode`, `turnEnd` y `error`. Los de cliente: `prompt`, `mode`, `interrupt`, `permission`, `answer`, `planDecision`, `compact` y `reset`.
+- Mensajes del servidor: `hello` (incluye `role: 'active' | 'readonly'`), `role` (al promover este cliente a activo), `busy`, `context`, `sayStart`/`sayDelta`/`say` (texto), `tool`, `ask`, `question`, `planReview`, `askResolved`, `mode`, `turnEnd` y `error`. Los de cliente: `prompt`, `mode`, `interrupt`, `permission`, `answer`, `planDecision`, `compact` y `reset`.
+- El cambio de modo se confirma con el eco `{ "type": "mode", "mode": ... }` del servidor. Si el cambio falla, el servidor responde `error` y a continuación `mode` con el modo vigente, para que el cliente se resincronice. Si falla al aprobar un plan con modo, el plan no se ejecuta: se deniega y Claude vuelve a pedir aprobación. El cliente solo guarda la preferencia al recibir ese eco.
 - La telemetría de la oficina sigue llegando por los hooks, igual que sin la consola.
 
 ### Seguridad y coste

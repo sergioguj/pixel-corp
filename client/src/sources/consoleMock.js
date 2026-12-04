@@ -292,7 +292,12 @@ export function createConsoleMock({ onMessage, onStatus, mode = 'manual' }) {
           drain();
           return true;
         case 'mode':
-          if (!isConsoleMode(msg.mode)) return false;
+          if (!isConsoleMode(msg.mode)) {
+            // Como el servidor real: el eco trae el modo vigente y un error explica el rechazo.
+            emit({ type: 'mode', mode: currentMode });
+            emit({ type: 'error', message: `modo desconocido: ${String(msg.mode)}` });
+            return true;
+          }
           currentMode = msg.mode;
           emit({ type: 'mode', mode: currentMode });
           return true;

@@ -69,6 +69,14 @@ const cases = [
     expected: { agentId: 'qa-1#a3', department: 'qa', status: 'reviewing', task: 'Bash: npm test' },
   },
   {
+    name: 'PreToolUse dentro de review-1 -> qa reviewing',
+    payload: {
+      ...base, hook_event_name: 'PreToolUse', agent_id: 'r7', agent_type: 'review-1',
+      tool_name: 'Read', tool_input: { file_path: 'server/src/app.js' }, tool_use_id: 't9',
+    },
+    expected: { agentId: 'review-1#r7', department: 'qa', status: 'reviewing', task: 'Read: server/src/app.js' },
+  },
+  {
     name: 'SubagentStop docs-1 -> docs done',
     payload: { ...base, hook_event_name: 'SubagentStop', agent_id: 'a4', agent_type: 'docs-1', stop_hook_active: false },
     expected: { agentId: 'docs-1#a4', department: 'docs', status: 'done', task: 'Tarea completada' },

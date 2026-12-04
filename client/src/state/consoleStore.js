@@ -257,19 +257,23 @@ function normalizeContext(raw) {
 
 /* ---------- Preguntas y plan ---------- */
 
+/** Texto que se muestra cuando CLAUDE envía una pregunta sin texto (la pregunta no se descarta). */
+export const QUESTION_FALLBACK = 'CLAUDE tiene una pregunta, pero el texto llegó vacío.';
+
 function normalizeQuestions(raw) {
   if (!Array.isArray(raw)) return [];
   const out = [];
   for (const q of raw) {
     if (!q || typeof q !== 'object') continue;
-    const question = String(q.question ?? '').trim();
-    if (!question) continue;
+    // `rawQuestion` es el texto tal cual llegó: es la clave de `answers`. `question` solo se muestra.
+    const rawQuestion = String(q.question ?? '');
+    const question = rawQuestion.trim() || QUESTION_FALLBACK;
     const options = Array.isArray(q.options)
       ? q.options
         .map((o) => ({ label: String(o?.label ?? '').trim(), description: String(o?.description ?? '').trim() }))
         .filter((o) => o.label && o.label !== OTHER_OPTION)
       : [];
-    out.push({ question, header: String(q.header ?? '').trim(), multiSelect: q.multiSelect === true, options });
+    out.push({ question, rawQuestion, header: String(q.header ?? '').trim(), multiSelect: q.multiSelect === true, options });
   }
   return out;
 }
@@ -291,7 +295,7 @@ export function questionMenu(question) {
 /** Cierra la pregunta actual y pasa a la siguiente. Si era la última, `answers` tiene el resultado completo. */
 function recordAnswer(ask, value) {
   const question = currentQuestion(ask);
-  const answers = { ...ask.answers, [question.question]: value };
+  const answers = { ...ask.answers, [question.rawQuestion ?? question.question]: value };
   const step = ask.step + 1;
   return {
     ask: { ...ask, answers, step, picked: [], other: false },
@@ -346,7 +350,12 @@ export function initialConsoleState() {
     /** id del mensaje de usuario añadido de forma optimista y aún sin confirmar; null si no hay. */
     optimisticId: null,
     enabled: null,
+    /** Modo que se muestra: el confirmado por el servidor o, mientras hay un cambio pendiente, el elegido. */
     mode: 'manual',
+    /** Último modo confirmado por el servidor (eco `mode`). Fuente de verdad; a él se revierte si falla. */
+    confirmedMode: 'manual',
+    /** Modo elegido por el usuario aún sin eco del servidor; null si no hay cambio pendiente. */
+    pendingMode: null,
     busy: false,
     sessionId: null,
     messages: [],
@@ -403,9 +412,15 @@ function openBeat(prev, fields) {
   return { ...next, queue: [...next.queue, next.seq] };
 }
 
-function findStream(messages, sid) {
+/**
+ * Índice del beat de CLAUDE con ese sid que aún NO tiene su say final (`final !== true`), esté o no en streaming.
+ * Un beat cerrado por otro bloque (settleStreams) sigue esperando su say final; uno ya final no se sobrescribe.
+ */
+function findBeat(messages, sid) {
+  if (sid === undefined || sid === null) return -1;
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].kind === 'say' && messages[i].sid === sid) return i;
+    const m = messages[i];
+    if (m.kind === 'say' && m.sid === sid && m.role !== 'user' && m.final !== true) return i;
   }
   return -1;
 }
@@ -464,7 +479,10 @@ function applyHello(state, msg) {
     turnEndAt: null,
     role: msg.role === 'readonly' ? 'readonly' : 'active',
     enabled: typeof msg.enabled === 'boolean' ? msg.enabled : state.enabled,
-    mode: isConsoleMode(msg.mode) ? msg.mode : state.mode,
+    // El hello trae el modo real del servidor: un cambio pendiente queda descartado.
+    mode: isConsoleMode(msg.mode) ? msg.mode : state.confirmedMode,
+    confirmedMode: isConsoleMode(msg.mode) ? msg.mode : state.confirmedMode,
+    pendingMode: null,
     busy: msg.busy === true,
     sessionId: msg.sessionId ?? null,
     // Al reconectar, la memoria ya alta no vuelve a avisar: solo cuenta el cruce en vivo.
@@ -503,18 +521,26 @@ export function applyConsoleMessage(prev, msg) {
       return { ...state, role: msg.role === 'readonly' ? 'readonly' : 'active' };
     case 'hello':
       return applyHello(state, msg);
-    case 'busy':
-      return { ...state, busy: msg.busy === true, compacting: msg.busy === true ? state.compacting : false };
+    case 'busy': {
+      if (msg.busy === true) return { ...state, busy: true };
+      // Fin del turno sin turnEnd: los beats abiertos se cierran igual que en turnEnd.
+      return settleStreams({ ...state, busy: false, compacting: false });
+    }
     case 'context':
       return applyContext(state, msg);
     case 'sayStart': {
-      if (findStream(state.messages, msg.id) >= 0) return state;
-      return { ...openBeat(state, { role: 'claude', text: '', sid: msg.id, streaming: true }), activeTool: null };
+      if (findBeat(state.messages, msg.id) >= 0) return state;
+      return {
+        ...openBeat(state, { role: 'claude', text: '', sid: msg.id, streaming: true, final: false }),
+        activeTool: null,
+      };
     }
     case 'sayDelta': {
       const delta = String(msg.text ?? '');
-      const index = findStream(state.messages, msg.id);
-      if (index < 0) return delta ? openBeat(state, { role: 'claude', text: delta, sid: msg.id, streaming: true }) : state;
+      const index = findBeat(state.messages, msg.id);
+      if (index < 0) {
+        return delta ? openBeat(state, { role: 'claude', text: delta, sid: msg.id, streaming: true, final: false }) : state;
+      }
       const current = state.messages[index];
       return updateMessage(state, index, { text: current.text + delta });
     }
@@ -523,11 +549,11 @@ export function applyConsoleMessage(prev, msg) {
       const text = String(msg.text ?? '');
       const hasId = msg.id !== undefined && msg.id !== null;
       if (hasId) {
-        const index = findStream(state.messages, msg.id);
+        const index = findBeat(state.messages, msg.id);
         if (index >= 0) {
-          // El say final reemplaza al texto acumulado por los deltas.
+          // El say final reemplaza al texto acumulado por los deltas y cierra el beat para siempre.
           if (!text.trim()) return dropMessage(state, state.messages[index].id);
-          return updateMessage(state, index, { text, role, streaming: false });
+          return updateMessage(state, index, { text, role, streaming: false, final: true });
         }
       }
       if (role === 'user') {
@@ -538,7 +564,7 @@ export function applyConsoleMessage(prev, msg) {
       }
       if (!text.trim()) return settleStreams(state);
       // Un say sin sayStart previo es un mensaje completo: entra en la cola como beat cerrado.
-      return openBeat(state, { role, text, ...(hasId ? { sid: msg.id } : {}), streaming: false });
+      return openBeat(state, { role, text, ...(hasId ? { sid: msg.id } : {}), streaming: false, final: true });
     }
     case 'tool': {
       const name = String(msg.name ?? 'herramienta');
@@ -589,7 +615,10 @@ export function applyConsoleMessage(prev, msg) {
     case 'askResolved':
       return resolveAsk(state, msg.id, normalizeAskAnswer(msg.allow));
     case 'mode':
-      return isConsoleMode(msg.mode) ? { ...state, mode: msg.mode } : state;
+      // Eco del servidor con el modo real (también tras un fallo): manda sobre cualquier cambio pendiente.
+      return isConsoleMode(msg.mode)
+        ? { ...state, mode: msg.mode, confirmedMode: msg.mode, pendingMode: null }
+        : state;
     case 'turnEnd': {
       const ok = msg.ok !== false;
       // Al terminar el turno no puede llegar ningún say final: los beats abiertos se cierran.
@@ -631,8 +660,10 @@ export function applyConsoleMessage(prev, msg) {
  */
 export function reduceConsole(state, action) {
   switch (action?.type) {
-    case '@reset':
-      return { ...initialConsoleState(), mode: isConsoleMode(action.mode) ? action.mode : 'manual' };
+    case '@reset': {
+      const mode = isConsoleMode(action.mode) ? action.mode : 'manual';
+      return { ...initialConsoleState(), mode, confirmedMode: mode };
+    }
     case '@status': {
       const connected = action.connected === true;
       return state.connected === connected ? state : { ...state, connected };
@@ -674,7 +705,11 @@ export function reduceConsole(state, action) {
       return { ...state, queue: state.queue.slice(state.queue.indexOf(last)) };
     }
     case '@mode':
-      return isConsoleMode(action.mode) ? { ...state, mode: action.mode } : state;
+      // Cambio elegido por el usuario: se muestra ya, pero queda pendiente hasta el eco del servidor.
+      return isConsoleMode(action.mode) ? { ...state, mode: action.mode, pendingMode: action.mode } : state;
+    case '@modeFailed':
+      // No se pudo enviar el cambio: vuelve al último modo confirmado.
+      return state.pendingMode !== null ? { ...state, mode: state.confirmedMode, pendingMode: null } : state;
     case '@answer':
       return state.role === 'readonly' ? state : resolveAsk(state, action.id, action.allow === true);
     case '@askUpdate':
@@ -695,6 +730,8 @@ export function reduceConsole(state, action) {
         connected: state.connected,
         enabled: state.enabled,
         mode: state.mode,
+        confirmedMode: state.confirmedMode,
+        pendingMode: state.pendingMode,
       });
     default:
       return applyConsoleMessage(state, action);

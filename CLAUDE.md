@@ -5,7 +5,7 @@ Oficina virtual en estilo pixel art que monitoriza en tiempo real la actividad d
 ## Stack y Estructura
 - `server/`: Puente de telemetría en Node.js (Express + `ws`) en el puerto `3001`. Recibe eventos vía `POST /event` y uso de tokens vía `POST /usage`, y los retransmite por WebSocket. Consola de prompts opcional (`npm run start:console`, WS `/console`, Agent SDK; ver `server/README.md`).
 - `client/`: Interfaz web en React + Vite + HTML5 Canvas (`image-rendering: pixelated`). Oficina con zoom y paneo (1–4×), sala de descanso para los agentes en idle y nombres fijos por tipo (CLAUDE, ALBA, BRUNO…). Panel con pestañas «Oficina» y «Tokens» (consumo y coste estimado). Incluye un modo de simulación (*mock*) para probar animaciones sin gastar tokens, y el dock de la consola de prompts (con mock propio en simulación). Tests puros con `npm test`.
-- `.claude/agents/`: Definición de subagentes por departamento: `dev-alpha` (sonnet), `dev-beta` (haiku), `qa-1` (haiku), `docs-1` (haiku); `pm-main` es el orquestador principal. Cada instancia de subagente tiene su agentId `<tipo>#<sufijo>` (p. ej. `dev-beta#be82`).
+- `.claude/agents/`: Definición de subagentes por departamento: `dev-alpha` (sonnet), `dev-beta` (haiku), `qa-1` (haiku), `review-1` (opus, revisión de código en busca de fallos, solo lectura), `docs-1` (haiku); `pm-main` es el orquestador principal. Cada instancia de subagente tiene su agentId `<tipo>#<sufijo>` (p. ej. `dev-beta#be82`).
 - `.claude/settings.json`: Hooks que ejecutan `.claude/hooks/telemetry.js`, que envía eventos HTTP al servidor de telemetría de forma determinista (test: `node --test .claude/hooks/`).
 - `sandbox/task-cli/`: App de tareas independiente (Node sin dependencias, con CLI, API y GUI). Ver su `README.md`.
 

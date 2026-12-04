@@ -62,8 +62,21 @@ test('mock: cambio de modo y permiso con id desconocido se rechaza', async () =>
   await c.waitFor((m) => m.type === 'hello');
   assert.equal(mock.send({ type: 'mode', mode: 'plan' }), true);
   assert.deepEqual(c.messages.at(-1), { type: 'mode', mode: 'plan' });
-  assert.equal(mock.send({ type: 'mode', mode: 'dontAsk' }), false);
   assert.equal(mock.send({ type: 'permission', id: 999, allow: true }), false);
+  mock.close();
+});
+
+test('mock: un modo inválido recibe eco con el modo real y un error (como el servidor)', async () => {
+  const c = collector();
+  const mock = createConsoleMock({ onMessage: c.onMessage, onStatus: () => {}, mode: 'acceptEdits' });
+  await c.waitFor((m) => m.type === 'hello');
+  assert.equal(mock.send({ type: 'mode', mode: 'plan' }), true);
+  assert.equal(mock.send({ type: 'mode', mode: 'dontAsk' }), true);
+  const echoes = c.messages.filter((m) => m.type === 'mode');
+  assert.deepEqual(echoes.at(-1), { type: 'mode', mode: 'plan' });
+  const errors = c.messages.filter((m) => m.type === 'error');
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /dontAsk/);
   mock.close();
 });
 

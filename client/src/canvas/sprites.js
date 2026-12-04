@@ -1,0 +1,183 @@
+import { PALETTE } from './palette.js';
+
+// Sprites como matrices de caracteres: '.' = transparente, el resto = clave de PALETTE.
+// Se rasterizan una sola vez (con caché) a un canvas fuera de pantalla.
+
+const HEAD = [
+  '................',
+  '................',
+  '.....kkkkkk.....',
+  '....khhhhhhk....',
+  '...khhhhhhhhk...',
+  '...khsssssshk...',
+  '...kssksskssk...',
+  '...kssssssssk...',
+  '....kssssssk....',
+];
+const BODY_TAIL = [
+  '..kbbbbbbbbbbk..',
+  '..kbbbbbbbbbbk..',
+  '..kbbbbbbbbbbk..',
+  '..kbbbbbbbbbbk..',
+  '..kkkkkkkkkkkk..',
+];
+
+export const CHARACTER = {
+  sit: [...HEAD, '....kbbssbbk....', '...kbbbbbbbbk...', ...BODY_TAIL],
+  typeA: [...HEAD, '....kbbssbbk.s..', '..skbbbbbbbbk...', ...BODY_TAIL],
+  typeB: [...HEAD, '..s.kbbssbbk....', '...kbbbbbbbbks..', ...BODY_TAIL],
+};
+
+const DESK_W = 32;
+export const DESK = [
+  'k'.repeat(DESK_W),
+  'k' + 'd'.repeat(DESK_W - 2) + 'k',
+  'k' + 'D'.repeat(DESK_W - 2) + 'k',
+  'k'.repeat(DESK_W),
+  '.kD' + '.'.repeat(DESK_W - 6) + 'Dk.',
+  '.kD' + '.'.repeat(DESK_W - 6) + 'Dk.',
+  '.kk' + '.'.repeat(DESK_W - 6) + 'kk.',
+];
+
+// 'x' = pantalla; se sustituye por el color de encendido/apagado.
+export const MONITOR = [
+  'kkkkkkkkkkkk',
+  'kLLLLLLLLLLk',
+  'kLxxxxxxxxLk',
+  'kLxxxxxxxxLk',
+  'kLxxxxxxxxLk',
+  'kLxxxxxxxxLk',
+  'kLLLLLLLLLLk',
+  'kkkkkkkkkkkk',
+  '....kLLk....',
+  '...kkkkkk...',
+];
+export const MONITOR_SCREEN = { x: 2, y: 2, w: 8, h: 4 };
+
+export const PLANT = [
+  '..g..g..',
+  '.ggggGg.',
+  'gGggGggg',
+  '.gGgggG.',
+  '..gGgg..',
+  '...gg...',
+  '..kkkk..',
+  '.kooook.',
+  '.kooook.',
+  '..kook..',
+  '..kkkk..',
+];
+
+export const ICONS = {
+  zzz: [
+    'wwww....',
+    '..w.....',
+    '.w......',
+    'wwww.www',
+    '......w.',
+    '.....w..',
+    '.....www',
+    '........',
+  ],
+  check: [
+    '........',
+    '.......g',
+    '......gg',
+    'g....gg.',
+    'gg..gg..',
+    '.gggg...',
+    '..gg....',
+    '........',
+  ],
+  bang: [
+    '...rr...',
+    '...rr...',
+    '...rr...',
+    '...rr...',
+    '...rr...',
+    '........',
+    '...rr...',
+    '...rr...',
+  ],
+};
+
+// Fuente bitmap 3×5 (filas de arriba abajo, 15 bits por glifo).
+const FONT = {
+  A: '010101111101101', B: '110101110101110', C: '011100100100011', D: '110101101101110',
+  E: '111100110100111', F: '111100110100100', G: '011100101101011', H: '101101111101101',
+  I: '111010010010111', J: '001001001101010', K: '101101110101101', L: '100100100100111',
+  M: '101111111101101', N: '110101101101101', O: '010101101101010', P: '110101110100100',
+  Q: '010101101110011', R: '110101110101101', S: '011100010001110', T: '111010010010010',
+  U: '101101101101111', V: '101101101101010', W: '101101111111101', X: '101101010101101',
+  Y: '101101010010010', Z: '111001010100111',
+  0: '111101101101111', 1: '010110010010111', 2: '110001010100111', 3: '110001010001110',
+  4: '101101111001001', 5: '111100110001110', 6: '011100111101111', 7: '111001010010010',
+  8: '111101111101111', 9: '111101111001110',
+  '-': '000000111000000', '.': '000000000000010', _: '000000000000111',
+  '/': '001001010100100', ':': '000010000010000', '+': '000010111010000',
+  ' ': '000000000000000',
+  // Puntuación extra para los bocadillos.
+  ',': '000000000010100', '!': '010010010000010', '?': '110001010000010',
+  '(': '010100100100010', ')': '010001001001010', "'": '010010000000000',
+  '#': '101111101111101',
+};
+export const FONT_W = 3;
+export const FONT_H = 5;
+
+const makeCanvas = (w, h) => {
+  if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(w, h);
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  return c;
+};
+
+const cache = new Map();
+
+/**
+ * Rasteriza una matriz de caracteres. `overrides` sustituye colores por clave
+ * (p. ej. { b: '#b13e53' } para la camisa del departamento).
+ */
+export function raster(name, rows, overrides = {}) {
+  const key = `${name}|${JSON.stringify(overrides)}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const h = rows.length;
+  const w = rows[0].length;
+  const canvas = makeCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const ch = rows[y][x];
+      if (ch === '.') continue;
+      ctx.fillStyle = overrides[ch] ?? PALETTE[ch] ?? '#ff00ff';
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+  cache.set(key, canvas);
+  return canvas;
+}
+
+/**
+ * Dibuja texto con la fuente 3×5. `px` es el tamaño de cada píxel de fuente en las
+ * unidades actuales del contexto (1 = lógico). Devuelve el ancho en esas unidades.
+ */
+export function drawTextPx(ctx, text, x, y, px, color) {
+  ctx.fillStyle = color;
+  const str = String(text).toUpperCase();
+  for (let i = 0; i < str.length; i++) {
+    const glyph = FONT[str[i]] ?? FONT[' '];
+    const gx = x + i * (FONT_W + 1) * px;
+    for (let b = 0; b < 15; b++) {
+      if (glyph[b] === '1') ctx.fillRect(gx + (b % 3) * px, y + Math.floor(b / 3) * px, px, px);
+    }
+  }
+  return textWidth(str) * px;
+}
+
+/** Dibuja texto con la fuente 3×5 en coordenadas lógicas. Devuelve el ancho en px. */
+export function drawText(ctx, text, x, y, color) {
+  return drawTextPx(ctx, text, x, y, 1, color);
+}
+
+export const textWidth = (text) => Math.max(0, String(text).length * (FONT_W + 1) - 1);

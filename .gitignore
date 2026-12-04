@@ -1,0 +1,4 @@
+node_modules/
+dist/
+sandbox/task-cli/tasks.json
+*.tmp

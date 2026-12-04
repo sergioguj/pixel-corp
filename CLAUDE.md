@@ -5,8 +5,8 @@ Oficina virtual en estilo pixel art que monitoriza en tiempo real la actividad d
 ## Stack y Estructura
 - `server/`: Puente de telemetría en Node.js (Express + `ws`) en el puerto `3001`. Recibe eventos vía `POST /event` y los retransmite por WebSocket.
 - `client/`: Interfaz web en React + Vite + HTML5 Canvas (`image-rendering: pixelated`). Incluye un modo de simulación (*mock*) para probar animaciones sin gastar tokens.
-- `.claude/agents/`: Definición de subagentes por departamento (`dev-agent`, `qa-agent`, `docs-agent`).
-- `.claude/settings.json`: Hooks que disparan eventos HTTP al servidor de telemetría de forma determinista.
+- `.claude/agents/`: Definición de subagentes por departamento (`dev-alpha`, `dev-beta`, `qa-1`, `docs-1`); `pm-main` es el orquestador principal.
+- `.claude/settings.json`: Hooks que ejecutan `.claude/hooks/telemetry.js`, que envía eventos HTTP al servidor de telemetría de forma determinista (test: `node --test .claude/hooks/`).
 
 ## Contrato de Eventos (JSON)
 Todos los eventos enviados a `POST /event` y por WebSocket deben seguir este formato:

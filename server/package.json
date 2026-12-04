@@ -10,9 +10,11 @@
   },
   "scripts": {
     "start": "node src/index.js",
+    "start:console": "node src/console-entry.js",
     "test": "node --test test/"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.334",
     "express": "^5.3.0",
     "ws": "^8.23.1"
   }

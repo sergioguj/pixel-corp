@@ -7,18 +7,27 @@
  * Nunca bloquea: timeout corto, errores silenciados, siempre exit 0 y sin salida.
  */
 const http = require('node:http');
+const { AGENT_DEPARTMENTS, instanceId } = require('./shared');
+const { buildUsageRecords } = require('./usage');
 
-const ENDPOINT = process.env.PIXEL_CORP_TELEMETRY_URL || 'http://localhost:3001/event';
+const ENDPOINT = process.env.PIXEL_CORP_TELEMETRY_URL || 'http://127.0.0.1:3001/event';
+const USAGE_ENDPOINT = process.env.PIXEL_CORP_USAGE_URL || usageUrl(ENDPOINT);
+
+/** URL de /usage derivada de la de /event (tolera barra final y query). */
+function usageUrl(endpoint) {
+  try {
+    const u = new URL(endpoint);
+    u.pathname = u.pathname.replace(/\/event\/?$/, '/usage');
+    return u.toString();
+  } catch {
+    return endpoint;
+  }
+}
+
 const TIMEOUT_MS = 500;
 const MAX_TASK = 120;
 
 const PM_ID = 'pm-main';
-const AGENT_DEPARTMENTS = {
-  'dev-alpha': 'engineering',
-  'dev-beta': 'engineering',
-  'qa-1': 'qa',
-  'docs-1': 'docs',
-};
 
 function truncate(text, max = MAX_TASK) {
   const s = String(text ?? '').replace(/\s+/g, ' ').trim();
@@ -38,7 +47,7 @@ function buildEvent(input, now = Date.now()) {
   const agentType = input.agent_type;
   const department = AGENT_DEPARTMENTS[agentType];
   const subagent = (status, task) => ({
-    agentId: agentType,
+    agentId: instanceId(agentType, input.agent_id),
     department,
     status: status === 'working' && department === 'qa' ? 'reviewing' : status,
     task,
@@ -62,12 +71,12 @@ function buildEvent(input, now = Date.now()) {
   }
 }
 
-function post(event) {
+function post(event, url = ENDPOINT) {
   return new Promise((resolve) => {
     try {
       const body = JSON.stringify(event);
       const req = http.request(
-        ENDPOINT,
+        url,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
@@ -107,8 +116,13 @@ function readStdin() {
 async function main() {
   try {
     const raw = await readStdin();
-    const event = buildEvent(JSON.parse(raw));
-    if (event) await post(event);
+    const input = JSON.parse(raw);
+    const event = buildEvent(input);
+    const records = buildUsageRecords(input);
+    await Promise.all([
+      event ? post(event) : null,
+      ...records.map((r) => post(r, USAGE_ENDPOINT)),
+    ]);
   } catch {
     // Silencio: la telemetría nunca debe afectar a Claude Code.
   }
@@ -117,4 +131,4 @@ async function main() {
 
 if (require.main === module) main();
 
-module.exports = { buildEvent, AGENT_DEPARTMENTS };
+module.exports = { buildEvent, AGENT_DEPARTMENTS, instanceId };

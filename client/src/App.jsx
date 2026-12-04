@@ -1,43 +1,137 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { createState, applyEvent, applyEvents } from './state/agentsStore.js';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { createState, applyEvent, applyEvents, applySnapshot, pruneStale } from './state/agentsStore.js';
 import { connectWs } from './sources/wsSource.js';
 import { simulateDay } from './sources/mockSource.js';
+import { connectConsole } from './sources/consoleSource.js';
+import { createConsoleMock } from './sources/consoleMock.js';
 import { startRenderer } from './canvas/renderer.js';
+import { pickAgent } from './canvas/picking.js';
 import { WIDTH, HEIGHT } from './canvas/office.js';
-import { validateEvent } from './contract.js';
+import { validateEvent, validateUsage } from './contract.js';
+import { countStatuses } from './state/summary.js';
+import { isSprintDone } from './state/history.js';
+import {
+  initialConsoleState,
+  reduceConsole,
+  speechOf,
+  answerSummary,
+  planAnswerLabel,
+} from './state/consoleStore.js';
+import {
+  createUsageState,
+  applyUsage,
+  applyUsageSnapshot,
+  aggregate,
+} from './state/usageStore.js';
+import { estimateCost } from './state/pricing.js';
+import {
+  readCrtPref,
+  writeCrtPref,
+  readConsoleMode,
+  writeConsoleMode,
+  readConsoleOpen,
+  writeConsoleOpen,
+  readPanelTab,
+  writePanelTab,
+} from './state/prefs.js';
+import Header from './components/Header.jsx';
+import ConsoleDock from './components/console/ConsoleDock.jsx';
+import DayProgress from './components/DayProgress.jsx';
+import Stage from './components/Stage.jsx';
 import SummaryPanel from './components/SummaryPanel.jsx';
+import AgentList from './components/AgentList.jsx';
+import AgentDetail from './components/AgentDetail.jsx';
+import ActivityLog from './components/ActivityLog.jsx';
+import Toasts from './components/Toasts.jsx';
+import PanelTabs from './components/PanelTabs.jsx';
+import TokensPanel from './components/TokensPanel.jsx';
+import { NamesContext } from './components/NamesContext.js';
 
 const MAX_LOG = 200;
-const STATUS_LABEL = {
-  idle: 'idle', working: 'working', reviewing: 'reviewing', done: 'done', error: 'error',
-};
-
-const formatTime = (ts) => new Date(ts).toLocaleTimeString('es-ES', { hour12: false });
+const MAX_TOASTS = 4;
+const PRUNE_EVERY_MS = 30_000;
 
 export default function App() {
   const [agents, setAgents] = useState(createState);
+  const [usage, setUsage] = useState(createUsageState);
+  const [panelTab, setPanelTab] = useState(readPanelTab);
   const [log, setLog] = useState([]);
   const [online, setOnline] = useState(false);
   const [simulating, setSimulating] = useState(false);
   const [scale, setScale] = useState(3);
+  const [selectedId, setSelectedId] = useState(null);
+  const [crt, setCrt] = useState(readCrtPref);
+  const [toasts, setToasts] = useState([]);
+  const [consoleState, dispatchConsole] = useReducer(
+    reduceConsole,
+    undefined,
+    () => ({ ...initialConsoleState(), mode: readConsoleMode() }),
+  );
+  const [consoleOpen, setConsoleOpen] = useState(readConsoleOpen);
+  const consoleRef = useRef(null);
+  // Estado visible para los manejadores (sin reconstruirlos): decide si una acción local tiene sentido.
+  const consoleStateRef = useRef(consoleState);
+  consoleStateRef.current = consoleState;
+  // getSpeech para startRenderer
+  const speechRef = useRef({ text: null, turnEndAt: null });
+  useEffect(() => {
+    speechRef.current = speechOf(consoleState);
+  }, [consoleState]);
 
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
+  // Un agente desaparecido no debe dejar selección fantasma.
+  const selected = selectedId !== null && agents.has(selectedId) ? selectedId : null;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+
   const canvasRef = useRef(null);
   const stageRef = useRef(null);
   const cancelSimRef = useRef(null);
+  const simulatingRef = useRef(false);
+  simulatingRef.current = simulating;
   const logSeq = useRef(0);
+  const toastSeq = useRef(0);
+  const hoverFrame = useRef(0);
+  const hoverPoint = useRef(null);
+  // Posiciones de los agentes en el lienzo (agentId → { x, y, place }), rellenadas por el renderer cada frame.
+  const positionsRef = useRef(new Map());
+
+  const counts = useMemo(() => countStatuses(agents), [agents]);
+  const agentEntries = useMemo(() => [...agents.entries()], [agents]);
+  const selectedAgent = selected ? agents.get(selected) : null;
+
+  const pushToast = useCallback((kind, title, text) => {
+    setToasts((prev) => [
+      ...prev,
+      { id: toastSeq.current++, kind, title, text },
+    ].slice(-MAX_TOASTS));
+  }, []);
+
+  const dismissToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
 
   const ingest = useCallback((event, source) => {
     const result = validateEvent(event);
     if (!result.ok) return;
-    setAgents((prev) => applyEvent(prev, result.event));
+    const ev = result.event;
+    setAgents((prev) => applyEvent(prev, ev));
     setLog((prev) => [
-      { id: logSeq.current++, source, ...result.event },
+      { id: logSeq.current++, source, ...ev },
       ...prev,
     ].slice(0, MAX_LOG));
+    if (ev.status === 'error') {
+      pushToast('error', `Error en ${ev.agentId}`, ev.task || 'Sin descripción');
+    }
+  }, [pushToast]);
+
+  const ingestUsage = useCallback((record) => {
+    const result = validateUsage(record);
+    if (!result.ok) return;
+    setUsage((prev) => applyUsage(prev, result.record));
   }, []);
 
   // WebSocket hacia el puente de telemetría.
@@ -45,32 +139,95 @@ export default function App() {
     () =>
       connectWs({
         onEvent: (ev) => ingest(ev, 'ws'),
-        onSnapshot: (list) => setAgents((prev) => applyEvents(prev, list)),
+        // El snapshot del servidor es la verdad; con una simulación local en curso se fusiona.
+        onSnapshot: (list, usageList) => {
+          setAgents((prev) => (
+            simulatingRef.current ? applyEvents(prev, list) : applySnapshot(prev, list)
+          ));
+          setUsage((prev) => (
+            simulatingRef.current
+              ? usageList.reduce((acc, rec) => applyUsage(acc, rec), prev)
+              : applyUsageSnapshot(prev, usageList)
+          ));
+        },
+        onUsage: ingestUsage,
         onStatus: setOnline,
       }),
-    [ingest],
+    [ingest, ingestUsage],
   );
 
-  // Bucle de render del canvas.
+  // Bucle de render del canvas (lee selección para resaltar al agente).
   useEffect(
-    () => startRenderer(canvasRef.current, () => agentsRef.current, () => scaleRef.current),
+    () => startRenderer(
+      canvasRef.current,
+      () => agentsRef.current,
+      () => scaleRef.current,
+      () => selectedRef.current,
+      { positions: positionsRef.current, getSpeech: () => speechRef.current },
+    ),
     [],
   );
 
-  // Escalado entero que cabe en el área disponible.
+  // Escalado entero que cabe en el área disponible, descontando el marco CRT (--bezel-chrome).
   useEffect(() => {
     const stage = stageRef.current;
     const ro = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
-      setScale(Math.max(1, Math.floor(Math.min(width / WIDTH, height / HEIGHT))));
+      const chrome = parseFloat(getComputedStyle(stage).getPropertyValue('--bezel-chrome')) || 0;
+      setScale(Math.max(1, Math.floor(Math.min((width - chrome) / WIDTH, (height - chrome) / HEIGHT))));
     });
     ro.observe(stage);
     return () => ro.disconnect();
   }, []);
 
+  // Esc deselecciona.
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape') setSelectedId(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Poda periódica de agentes obsoletos (ids por instancia). Updater funcional: sin carreras con eventos.
+  useEffect(() => {
+    const id = setInterval(() => {
+      const now = Date.now();
+      setAgents((prev) => pruneStale(prev, now));
+    }, PRUNE_EVERY_MS);
+    return () => clearInterval(id);
+  }, []);
+
+  // Si el agente seleccionado ya no existe (poda o snapshot), se deselecciona.
+  useEffect(() => {
+    if (selectedId !== null && !agents.has(selectedId)) setSelectedId(null);
+  }, [agents, selectedId]);
+
+  // Cancela el frame pendiente de hover al desmontar.
+  useEffect(() => () => cancelAnimationFrame(hoverFrame.current), []);
+
+  // "¡Sprint cerrado!" solo en la transición a todos-done.
+  const sprintDone = useMemo(() => isSprintDone(agents), [agents]);
+  const prevSprintDone = useRef(false);
+  useEffect(() => {
+    if (sprintDone && !prevSprintDone.current) {
+      pushToast('sprint', '¡Sprint cerrado!', `${counts.total} agentes han terminado.`);
+    }
+    prevSprintDone.current = sprintDone;
+  }, [sprintDone, counts.total, pushToast]);
+
+  // Persistir el overlay CRT.
+  useEffect(() => writeCrtPref(crt), [crt]);
+
+  // Persistir la pestaña del panel lateral.
+  useEffect(() => writePanelTab(panelTab), [panelTab]);
+
+  // Consumo de tokens agregado; solo se recalcula cuando cambia el estado de uso.
+  const usageSummary = useMemo(() => aggregate(usage, estimateCost), [usage]);
+
   useEffect(() => () => cancelSimRef.current?.(), []);
 
-  const toggleSimulation = () => {
+  const toggleSimulation = useCallback(() => {
     if (simulating) {
       cancelSimRef.current?.();
       cancelSimRef.current = null;
@@ -81,66 +238,237 @@ export default function App() {
     cancelSimRef.current = simulateDay({
       speed: 1,
       onEvent: (ev) => ingest(ev, 'mock'),
+      onUsage: ingestUsage,
       onEnd: () => {
         cancelSimRef.current = null;
         setSimulating(false);
       },
     });
+  }, [simulating, ingest, ingestUsage]);
+
+  const toggleCrt = useCallback(() => setCrt((v) => !v), []);
+  const selectAgent = useCallback((id) => setSelectedId(id), []);
+  const clearSelection = useCallback(() => setSelectedId(null), []);
+
+  // Consola: con simulación el origen es el mock; en vivo, el WebSocket /console. Al cambiar, se empieza de cero.
+  useEffect(() => {
+    dispatchConsole({ type: '@reset', mode: readConsoleMode() });
+    const handlers = {
+      onMessage: (msg) => {
+        dispatchConsole(msg);
+        // La preferencia de modo guardada manda sobre el modo con el que arranca el servidor.
+        // Un cliente en solo lectura no cambia el modo del servidor.
+        if (msg.type === 'hello' && msg.enabled === true && msg.role !== 'readonly'
+          && msg.mode !== readConsoleMode()) {
+          consoleRef.current?.send({ type: 'mode', mode: readConsoleMode() });
+        }
+      },
+      onStatus: (connected) => dispatchConsole({ type: '@status', connected }),
+    };
+    const source = simulating
+      ? createConsoleMock({ ...handlers, mode: readConsoleMode() })
+      : connectConsole(handlers);
+    consoleRef.current = source;
+    return () => {
+      source.close();
+      if (consoleRef.current === source) consoleRef.current = null;
+    };
+  }, [simulating]);
+
+  useEffect(() => writeConsoleOpen(consoleOpen), [consoleOpen]);
+
+  const toggleConsoleOpen = useCallback(() => setConsoleOpen((v) => !v), []);
+
+  // Prompt optimista: se añade antes de enviar y se retira si el envío falla.
+  const sendPrompt = useCallback((text) => {
+    const current = consoleStateRef.current;
+    if (current.role === 'readonly' || current.busy || !current.connected || current.enabled !== true) return false;
+    dispatchConsole({ type: '@prompt', text });
+    if (!consoleRef.current?.send({ type: 'prompt', text })) {
+      dispatchConsole({ type: '@promptFailed' });
+      return false;
+    }
+    return true;
+  }, []);
+
+  const interruptConsole = useCallback(() => {
+    if (consoleStateRef.current.role === 'readonly') return;
+    consoleRef.current?.send({ type: 'interrupt' });
+  }, []);
+
+  const setConsoleMode = useCallback((mode) => {
+    if (consoleStateRef.current.role === 'readonly') return;
+    writeConsoleMode(mode);
+    dispatchConsole({ type: '@mode', mode });
+    consoleRef.current?.send({ type: 'mode', mode });
+  }, []);
+
+  const answerPermission = useCallback((id, allow) => {
+    if (consoleStateRef.current.role === 'readonly') return;
+    consoleRef.current?.send({ type: 'permission', id, allow });
+    dispatchConsole({ type: '@answer', id, allow });
+  }, []);
+
+  // Peticiones de pregunta y plan: el progreso local va al store; la respuesta final se envía una vez.
+  const updateAsk = useCallback((ask) => dispatchConsole({ type: '@askUpdate', ask }), []);
+
+  const answerQuestion = useCallback((id, answers) => {
+    if (consoleStateRef.current.role === 'readonly') return;
+    consoleRef.current?.send({ type: 'answer', id, answers });
+    dispatchConsole({ type: '@askDone', id, answer: answerSummary(answers) });
+  }, []);
+
+  // Cancelar una pregunta se envía como denegación del permiso (allow:false).
+  const cancelQuestion = useCallback((id) => {
+    if (consoleStateRef.current.role === 'readonly') return;
+    consoleRef.current?.send({ type: 'permission', id, allow: false });
+    dispatchConsole({ type: '@askDone', id, answer: 'cancelada' });
+  }, []);
+
+  const decidePlan = useCallback((id, approve, mode, feedback) => {
+    if (consoleStateRef.current.role === 'readonly') return;
+    const msg = { type: 'planDecision', id, approve };
+    if (approve && mode) msg.mode = mode;
+    if (!approve && feedback) msg.feedback = feedback;
+    consoleRef.current?.send(msg);
+    if (approve && mode) {
+      // El modo elegido al aprobar pasa a ser la preferencia, como si se hubiera cambiado en el menú.
+      writeConsoleMode(mode);
+      dispatchConsole({ type: '@mode', mode });
+    }
+    dispatchConsole({ type: '@askDone', id, answer: planAnswerLabel(approve, mode, feedback) });
+  }, []);
+
+  const dismissOffer = useCallback(() => dispatchConsole({ type: '@offerDone' }), []);
+
+  const compactConsole = useCallback(() => {
+    const current = consoleStateRef.current;
+    if (current.role === 'readonly' || current.busy || !current.connected || current.enabled !== true) return;
+    if (consoleRef.current?.send({ type: 'compact' })) dispatchConsole({ type: '@compactSent' });
+  }, []);
+
+  const nextBeat = useCallback(() => dispatchConsole({ type: '@advanceBeat' }), []);
+  const skipBeats = useCallback(() => dispatchConsole({ type: '@skipToLast' }), []);
+
+  const resetConsole = useCallback(() => {
+    if (consoleStateRef.current.role === 'readonly') return;
+    consoleRef.current?.send({ type: 'reset' });
+    dispatchConsole({ type: '@clear' });
+  }, []);
+
+  // Coordenadas lógicas (WIDTH×HEIGHT) a partir de un evento de puntero sobre el canvas.
+  const toLogical = (clientX, clientY) => {
+    const rect = canvasRef.current.getBoundingClientRect();
+    const s = scaleRef.current;
+    return { x: (clientX - rect.left) / s, y: (clientY - rect.top) / s };
   };
 
-  const agentList = [...agents.entries()];
+  const handleCanvasClick = useCallback((e) => {
+    const { x, y } = toLogical(e.clientX, e.clientY);
+    setSelectedId(pickAgent(agentsRef.current, x, y, scaleRef.current, positionsRef.current));
+  }, []);
+
+  // Hover: pickAgent a lo sumo una vez por frame; el cursor se cambia sin re-render de React.
+  const handleCanvasMove = useCallback((e) => {
+    hoverPoint.current = { x: e.clientX, y: e.clientY };
+    if (hoverFrame.current) return;
+    hoverFrame.current = requestAnimationFrame(() => {
+      hoverFrame.current = 0;
+      const canvas = canvasRef.current;
+      const pt = hoverPoint.current;
+      if (!canvas || !pt) return;
+      const { x, y } = toLogical(pt.x, pt.y);
+      const hit = pickAgent(agentsRef.current, x, y, scaleRef.current, positionsRef.current);
+      canvas.style.cursor = hit ? 'pointer' : 'default';
+    });
+  }, []);
+
+  const handleCanvasLeave = useCallback(() => {
+    cancelAnimationFrame(hoverFrame.current);
+    hoverFrame.current = 0;
+    if (canvasRef.current) canvasRef.current.style.cursor = 'default';
+  }, []);
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <h1>PIXEL CORP</h1>
-        <button type="button" className="btn" onClick={toggleSimulation}>
-          {simulating ? 'Detener simulación' : 'Simular jornada'}
-        </button>
-        <span className={`ws ${online ? 'online' : 'offline'}`}>
-          <span className="dot" /> WS {online ? 'online' : 'offline'}
-        </span>
-      </header>
+    <NamesContext.Provider value={agents}>
+      <div className="app">
+        <Header
+          counts={counts}
+          online={online}
+          simulating={simulating}
+          crt={crt}
+          onToggleSimulation={toggleSimulation}
+          onToggleCrt={toggleCrt}
+        />
+        <DayProgress done={counts.done} total={counts.total} />
 
-      <main className="layout">
-        <section className="stage" ref={stageRef}>
-          <canvas
-            ref={canvasRef}
-            className="office"
-            style={{ width: WIDTH * scale, height: HEIGHT * scale }}
+        <main className="layout">
+          <Stage
+            stageRef={stageRef}
+            canvasRef={canvasRef}
+            width={WIDTH * scale}
+            height={HEIGHT * scale}
+            crt={crt}
+            onClick={handleCanvasClick}
+            onMouseMove={handleCanvasMove}
+            onMouseLeave={handleCanvasLeave}
           />
-        </section>
 
-        <aside className="panel">
-          <SummaryPanel agents={agents} log={log} />
+          <aside className="panel">
+            <PanelTabs
+              value={panelTab}
+              onChange={setPanelTab}
+              tabs={[
+                {
+                  id: 'office',
+                  label: 'Oficina',
+                  content: (
+                    <>
+                      <SummaryPanel agents={agents} log={log} />
+                      <AgentList entries={agentEntries} selectedId={selected} onSelect={selectAgent} />
+                      {selectedAgent && (
+                        <AgentDetail
+                          agentId={selected}
+                          agent={selectedAgent}
+                          log={log}
+                          onClose={clearSelection}
+                        />
+                      )}
+                      <ActivityLog log={log} />
+                    </>
+                  ),
+                },
+                {
+                  id: 'tokens',
+                  label: 'Tokens',
+                  content: <TokensPanel summary={usageSummary} />,
+                },
+              ]}
+            />
+          </aside>
+        </main>
 
-          <h2>Agentes ({agentList.length})</h2>
-          <ul className="agents">
-            {agentList.length === 0 && <li className="empty">Sin agentes todavía</li>}
-            {agentList.map(([id, a]) => (
-              <li key={id} className={`agent dept-${a.department}`}>
-                <span className="agent-id">{id}</span>
-                <span className={`badge status-${a.status}`}>{STATUS_LABEL[a.status]}</span>
-                <span className="agent-task">{a.task}</span>
-              </li>
-            ))}
-          </ul>
+        <ConsoleDock
+          state={consoleState}
+          open={consoleOpen}
+          onToggleOpen={toggleConsoleOpen}
+          onSend={sendPrompt}
+          onInterrupt={interruptConsole}
+          onMode={setConsoleMode}
+          onPermission={answerPermission}
+          onReset={resetConsole}
+          onCompact={compactConsole}
+          onDismissOffer={dismissOffer}
+          onUpdateAsk={updateAsk}
+          onAnswerQuestion={answerQuestion}
+          onCancelQuestion={cancelQuestion}
+          onPlanDecision={decidePlan}
+          onNextBeat={nextBeat}
+          onSkipBeats={skipBeats}
+        />
 
-          <h2>Log</h2>
-          <ol className="log">
-            {log.length === 0 && <li className="empty">Esperando eventos…</li>}
-            {log.map((e) => (
-              <li key={e.id}>
-                <span className="log-time">{formatTime(e.timestamp)}</span>
-                <span className={`log-src src-${e.source}`}>{e.source}</span>
-                <span className={`dept-text dept-${e.department}`}>{e.agentId}</span>
-                <span className={`status-text status-${e.status}`}>{e.status}</span>
-                <span className="log-task">{e.task}</span>
-              </li>
-            ))}
-          </ol>
-        </aside>
-      </main>
-    </div>
+        <Toasts toasts={toasts} onDismiss={dismissToast} />
+      </div>
+    </NamesContext.Provider>
   );
 }

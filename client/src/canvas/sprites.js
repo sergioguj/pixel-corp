@@ -22,10 +22,43 @@ const BODY_TAIL = [
   '..kkkkkkkkkkkk..',
 ];
 
+// Cuerpo de pie y en marcha: 9 filas de cabeza + 7 de cuerpo y piernas.
+const WALK_TORSO = [
+  '....kbbssbbk....',
+  '...kbbbbbbbbk...',
+  '...kbbbbbbbbk...',
+  '...kbbbbbbbbk...',
+  '...kkkkkkkkkk...',
+];
+
 export const CHARACTER = {
   sit: [...HEAD, '....kbbssbbk....', '...kbbbbbbbbk...', ...BODY_TAIL],
   typeA: [...HEAD, '....kbbssbbk.s..', '..skbbbbbbbbk...', ...BODY_TAIL],
   typeB: [...HEAD, '..s.kbbssbbk....', '...kbbbbbbbbks..', ...BODY_TAIL],
+  // Paso izquierdo / derecho (2 frames de andar).
+  walkA: [...HEAD, ...WALK_TORSO, '...kLLk..kLLk...', '..kkkk...kkkk...'],
+  walkB: [...HEAD, ...WALK_TORSO, '....kLLk.kLLk...', '....kkkk.kkkk...'],
+  // De pie (café): misma pose que walkB.
+  stand: [...HEAD, ...WALK_TORSO, '....kLLk.kLLk...', '....kkkk.kkkk...'],
+  // Tumbado de lado en el sofá, ojos cerrados (la cabeza queda a la izquierda).
+  sleep: [
+    '................',
+    '................',
+    '................',
+    '................',
+    '....kkkkkk......',
+    '...khhhhhhk.....',
+    '..khhhhhhhhk....',
+    '..khssssssshk...',
+    '..kskkkssssk....',
+    '..kssssssssk....',
+    '...kssssssk.....',
+    '...kbbbbbbbbbbk.',
+    '...kbbbbbbbbbbk.',
+    '...kkkkkkkkkkkk.',
+    '................',
+    '................',
+  ],
 };
 
 const DESK_W = 32;
@@ -66,6 +99,114 @@ export const PLANT = [
   '.kooook.',
   '..kook..',
   '..kkkk..',
+];
+
+// Árbol de Navidad (8×11, misma huella que la planta). Las luces se pintan por frame encima.
+export const TREE = [
+  '...y....',
+  '..yyy...',
+  '...y....',
+  '...gg...',
+  '..gggG..',
+  '.gggGgg.',
+  'gggGgggG',
+  '.gggGggg',
+  '..kkkk..',
+  '.kooook.',
+  '..kkkk..',
+];
+
+// Regalos al pie del árbol.
+export const GIFT_A = [
+  '.y.y.',
+  'yyyyy',
+  'rryrr',
+  'rryrr',
+  'kkkkk',
+];
+export const GIFT_B = [
+  'gwwG',
+  'gwwG',
+  'gwwG',
+  'kkkk',
+];
+
+// Gorro de Papá Noel (16×3): se superpone a las filas 0–2 del personaje, donde la cabeza
+// no tiene contenido útil (la cabeza ocupa desde la fila 2 con su contorno).
+export const SANTA_HAT = [
+  '.........rrw....',
+  '......rrrrr.....',
+  '....kwwwwwwk....',
+];
+
+// Sala de descanso: muebles (esquina superior izquierda = origen de FURNITURE_SIZE en lounge.js).
+export const SOFA = [
+  'k'.repeat(32),
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'r'.repeat(15) + 'k' + 'r'.repeat(14) + 'k',
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'r'.repeat(30) + 'k',
+  'k' + 'd'.repeat(30) + 'k',
+  'k'.repeat(32),
+];
+export const TABLE = [
+  '..' + 'k'.repeat(16) + '..',
+  '.k' + 'd'.repeat(16) + 'k.',
+  'k' + 'd'.repeat(18) + 'k',
+  'k' + 'D'.repeat(18) + 'k',
+  '.k' + 'D'.repeat(16) + 'k.',
+  '.........kk.........',
+  '.........kk.........',
+  '........kkkk........',
+  '.......kkkkkk.......',
+  '.......kkkkkk.......',
+];
+export const COUNTER = [
+  'k'.repeat(52),
+  'k' + 'l'.repeat(50) + 'k',
+  'k' + 'L'.repeat(50) + 'k',
+  'k' + 'D'.repeat(50) + 'k',
+  'k' + 'D'.repeat(50) + 'k',
+  'k' + 'D'.repeat(50) + 'k',
+  'k' + 'D'.repeat(50) + 'k',
+  'k' + 'D'.repeat(50) + 'k',
+  'k' + 'D'.repeat(50) + 'k',
+  'k'.repeat(52),
+];
+// Cafetera sobre la barra (8×8).
+export const MACHINE = [
+  'kkkkkkkk',
+  'kLLLLLLk',
+  'kLcLLcLk',
+  'kLLLLLLk',
+  'kkkkkkkk',
+  'kmmmmmmk',
+  'kmmmmmmk',
+  'kkkkkkkk',
+];
+export const ARMCHAIR = [
+  'k'.repeat(16),
+  ...Array.from({ length: 11 }, () => 'k' + 'o'.repeat(14) + 'k'),
+  'k' + 'D'.repeat(14) + 'k',
+  'k'.repeat(16),
+];
+// Objetos en la mano: taza (4×4) y libro (6×4).
+export const MUG = [
+  '.kk.',
+  'kwwk',
+  'kwwk',
+  'kkkk',
+];
+export const BOOK = [
+  'kkkkkk',
+  'krrrrk',
+  'kwwwwk',
+  'kkkkkk',
 ];
 
 export const ICONS = {
@@ -124,7 +265,7 @@ const FONT = {
 export const FONT_W = 3;
 export const FONT_H = 5;
 
-const makeCanvas = (w, h) => {
+export const makeCanvas = (w, h) => {
   if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(w, h);
   const c = document.createElement('canvas');
   c.width = w;
@@ -133,15 +274,25 @@ const makeCanvas = (w, h) => {
 };
 
 const cache = new Map();
+const TEXT_CACHE_MAX = 300;
+const textCache = new Map();
+
+/** Clave de una variante de sprite: nombre + overrides ordenados (sin JSON.stringify). */
+export function spriteKey(name, overrides = {}) {
+  let key = name;
+  for (const ch of Object.keys(overrides).sort()) key += `|${ch}=${overrides[ch]}`;
+  return key;
+}
 
 /**
- * Rasteriza una matriz de caracteres. `overrides` sustituye colores por clave
- * (p. ej. { b: '#b13e53' } para la camisa del departamento).
+ * Handle precalculado de un sprite: la clave se calcula una vez, al crearlo, y no en cada frame.
+ * Úsalo en el bucle de render con `spriteCanvas(handle)`.
  */
-export function raster(name, rows, overrides = {}) {
-  const key = `${name}|${JSON.stringify(overrides)}`;
-  const hit = cache.get(key);
-  if (hit) return hit;
+export function handle(name, rows, overrides = {}) {
+  return { key: spriteKey(name, overrides), rows, overrides };
+}
+
+function rasterize(rows, overrides) {
   const h = rows.length;
   const w = rows[0].length;
   const canvas = makeCanvas(w, h);
@@ -154,7 +305,40 @@ export function raster(name, rows, overrides = {}) {
       ctx.fillRect(x, y, 1, 1);
     }
   }
-  cache.set(key, canvas);
+  return canvas;
+}
+
+/** Canvas rasterizado de un handle (cacheado). Camino caliente: sin asignaciones. */
+export function spriteCanvas(h) {
+  let canvas = cache.get(h.key);
+  if (!canvas) {
+    canvas = rasterize(h.rows, h.overrides);
+    cache.set(h.key, canvas);
+  }
+  return canvas;
+}
+
+/**
+ * Rasteriza una matriz de caracteres. `overrides` sustituye colores por clave
+ * (p. ej. { b: '#b13e53' } para la camisa del departamento).
+ */
+export function raster(name, rows, overrides = {}) {
+  return spriteCanvas(handle(name, rows, overrides));
+}
+
+/**
+ * Texto de la fuente 3×5 rasterizado a un canvas fuera de pantalla (cacheado por texto+píxel+color).
+ * `px` es el tamaño de cada píxel de fuente en las unidades de destino.
+ */
+export function textCanvas(text, px, color) {
+  const str = String(text).toUpperCase();
+  const key = `${px}|${color}|${str}`;
+  let canvas = textCache.get(key);
+  if (canvas) return canvas;
+  if (textCache.size >= TEXT_CACHE_MAX) textCache.clear();
+  canvas = makeCanvas(Math.max(1, textWidth(str) * px), FONT_H * px);
+  drawTextPx(canvas.getContext('2d'), str, 0, 0, px, color);
+  textCache.set(key, canvas);
   return canvas;
 }
 

@@ -73,7 +73,7 @@ test('al conectar se recibe un snapshot vacío', async () => {
   first = connect();
   await first.opened;
   const msg = await first.next();
-  assert.deepEqual(msg, { type: 'snapshot', agents: [] });
+  assert.deepEqual(msg, { type: 'snapshot', agents: [], usage: [] });
 });
 
 test('POST /event válido -> 202 y broadcast exacto por WebSocket', async () => {
@@ -132,4 +132,72 @@ test('GET /health informa de los clientes conectados', async () => {
   const res = await fetch(`${baseUrl}/health`);
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { ok: true, clients: 2 });
+});
+
+function prunerHarness(srv) {
+  const post = (agentId, department, status) =>
+    fetch(`http://localhost:${srv.port}/event`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentId, department, status, task: 't', timestamp: 1 }),
+    });
+  const snapshotIds = () =>
+    new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://localhost:${srv.port}/ws`);
+      ws.once('message', (d) => {
+        ws.terminate();
+        resolve(JSON.parse(d.toString()).agents.map((a) => a.agentId).sort());
+      });
+      ws.once('error', reject);
+    });
+  return { post, snapshotIds };
+}
+
+test('poda: agentes fantasma en working/reviewing/error caducan por agentStaleMs; pm nunca', async () => {
+  const srv = await createServer({ port: 0, agentTtlMs: 1000, agentStaleMs: 80 });
+  const { post, snapshotIds } = prunerHarness(srv);
+  try {
+    await post('dev-alpha#aaaa', 'engineering', 'working');
+    await post('qa-1#bbbb', 'qa', 'reviewing');
+    await post('docs-1#cccc', 'docs', 'error');
+    await post('pm-main', 'pm', 'working');
+    assert.equal((await snapshotIds()).length, 4);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(await snapshotIds(), ['pm-main']);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('poda: elimina done/idle caducados; conserva pm y agentes activos', async () => {
+  const srv = await createServer({ port: 0, agentTtlMs: 80 });
+  const url = `http://localhost:${srv.port}/event`;
+  const post = (agentId, department, status) =>
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      // timestamp antiguo: la poda debe usar la hora de recepción del servidor
+      body: JSON.stringify({ agentId, department, status, task: 't', timestamp: 1 }),
+    });
+  const snapshotIds = () =>
+    new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://localhost:${srv.port}/ws`);
+      ws.once('message', (d) => {
+        ws.terminate();
+        resolve(JSON.parse(d.toString()).agents.map((a) => a.agentId).sort());
+      });
+      ws.once('error', reject);
+    });
+  try {
+    await post('dev-alpha-aaaa', 'engineering', 'done');
+    await post('qa-1-bbbb', 'qa', 'idle');
+    await post('dev-beta-cccc', 'engineering', 'working');
+    await post('docs-1-dddd', 'docs', 'error');
+    await post('pm-main', 'pm', 'idle');
+    assert.equal((await snapshotIds()).length, 5); // aún dentro del TTL
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(await snapshotIds(), ['dev-beta-cccc', 'docs-1-dddd', 'pm-main']);
+  } finally {
+    await srv.close();
+  }
 });

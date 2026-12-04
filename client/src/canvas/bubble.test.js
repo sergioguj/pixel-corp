@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  normalizeText, truncateText, bubbleText, layoutBubble, glyphPixel, textBox, BUBBLE,
+  normalizeText, truncateText, bubbleText, layoutBubble, glyphPixel, textBox, BUBBLE, popScale, POP_MS,
 } from './bubble.js';
 import { textWidth, FONT_H } from './sprites.js';
 import { WIDTH } from './office.js';
@@ -108,4 +108,11 @@ test('layoutBubble ancho máximo cabe en el canvas', () => {
   const r = layoutBubble({ text, headX: 0, headY: 30, scale: 3 });
   assert.ok(r.w <= WIDTH);
   assert.equal(r.x, 0);
+});
+
+test('popScale crece en tres pasos hasta el tamaño completo', () => {
+  assert.equal(popScale(0), 0.4);
+  assert.equal(popScale(POP_MS / 2 + 1), 0.7);
+  assert.equal(popScale(POP_MS), 1);
+  assert.equal(popScale(-5), 1);
 });

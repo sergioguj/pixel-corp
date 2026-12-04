@@ -13,7 +13,7 @@ function runHook(payload, url) {
   return new Promise((resolve) => {
     const started = Date.now();
     const child = spawn(process.execPath, [SCRIPT], {
-      env: { ...process.env, PIXEL_CORP_TELEMETRY_URL: url },
+      env: { ...process.env, PIXEL_CORP_TELEMETRY_URL: url, PIXEL_CORP_USAGE_URL: '' },
     });
     let out = '';
     child.stdout.on('data', (c) => (out += c));
@@ -50,7 +50,7 @@ const cases = [
   {
     name: 'SubagentStart dev-alpha -> engineering working',
     payload: { ...base, hook_event_name: 'SubagentStart', agent_id: 'a1', agent_type: 'dev-alpha' },
-    expected: { agentId: 'dev-alpha', department: 'engineering', status: 'working', task: 'Iniciando tarea' },
+    expected: { agentId: 'dev-alpha#a1', department: 'engineering', status: 'working', task: 'Iniciando tarea' },
   },
   {
     name: 'PreToolUse dentro de dev-beta -> engineering working con la herramienta',
@@ -58,7 +58,7 @@ const cases = [
       ...base, hook_event_name: 'PreToolUse', agent_id: 'a2', agent_type: 'dev-beta',
       tool_name: 'Edit', tool_input: { file_path: 'client/src/App.jsx' }, tool_use_id: 't1',
     },
-    expected: { agentId: 'dev-beta', department: 'engineering', status: 'working', task: 'Edit: client/src/App.jsx' },
+    expected: { agentId: 'dev-beta#a2', department: 'engineering', status: 'working', task: 'Edit: client/src/App.jsx' },
   },
   {
     name: 'PreToolUse dentro de qa-1 -> qa reviewing',
@@ -66,12 +66,12 @@ const cases = [
       ...base, hook_event_name: 'PreToolUse', agent_id: 'a3', agent_type: 'qa-1',
       tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_use_id: 't2',
     },
-    expected: { agentId: 'qa-1', department: 'qa', status: 'reviewing', task: 'Bash: npm test' },
+    expected: { agentId: 'qa-1#a3', department: 'qa', status: 'reviewing', task: 'Bash: npm test' },
   },
   {
     name: 'SubagentStop docs-1 -> docs done',
     payload: { ...base, hook_event_name: 'SubagentStop', agent_id: 'a4', agent_type: 'docs-1', stop_hook_active: false },
-    expected: { agentId: 'docs-1', department: 'docs', status: 'done', task: 'Tarea completada' },
+    expected: { agentId: 'docs-1#a4', department: 'docs', status: 'done', task: 'Tarea completada' },
   },
   {
     name: 'Stop -> pm-main idle',
@@ -103,6 +103,34 @@ for (const { name, payload, expected } of cases) {
     }
   });
 }
+
+test('instancias paralelas del mismo agente -> agentId distinto y estable', async () => {
+  const srv = await fakeServer();
+  try {
+    const mk = (hook, id, extra = {}) => ({ ...base, hook_event_name: hook, agent_type: 'dev-beta', agent_id: id, ...extra });
+    const tool = { tool_name: 'Edit', tool_input: { file_path: 'a.js' } };
+    await runHook(mk('SubagentStart', 'a3cdbaeb8a914be82'), srv.url);
+    await runHook(mk('SubagentStart', 'ffff0000deadbeef'), srv.url);
+    await runHook(mk('PreToolUse', 'a3cdbaeb8a914be82', tool), srv.url);
+    await runHook(mk('SubagentStop', 'a3cdbaeb8a914be82'), srv.url);
+    assert.deepEqual(
+      srv.received.map((r) => r.body.agentId),
+      ['dev-beta#be82', 'dev-beta#beef', 'dev-beta#be82', 'dev-beta#be82'],
+    );
+  } finally {
+    await srv.close();
+  }
+});
+
+test('payload sin agent_id -> agentId = agent_type', async () => {
+  const srv = await fakeServer();
+  try {
+    await runHook({ ...base, hook_event_name: 'SubagentStart', agent_type: 'dev-alpha' }, srv.url);
+    assert.equal(srv.received[0].body.agentId, 'dev-alpha');
+  } finally {
+    await srv.close();
+  }
+});
 
 test('no emite nada para PreToolUse del agente principal ni para subagentes ajenos', async () => {
   const srv = await fakeServer();
@@ -145,5 +173,39 @@ test('servidor que no responde -> corta por timeout (~500 ms) y sale con 0', asy
   } finally {
     hanging.closeAllConnections();
     await new Promise((r) => hanging.close(r));
+  }
+});
+
+test('SubagentStop con transcript -> envía evento a /event y uso a /usage', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-'));
+  const file = path.join(dir, 'sub.jsonl');
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ type: 'assistant', message: { id: 'm1', model: 'haiku', usage: { input_tokens: 3, output_tokens: 4 } } }),
+  );
+  const srv = await fakeServer();
+  try {
+    const payload = {
+      ...base, hook_event_name: 'SubagentStop', agent_id: 'a4', agent_type: 'docs-1', agent_transcript_path: file,
+    };
+    const { code, out } = await runHook(payload, srv.url);
+    assert.equal(code, 0);
+    assert.equal(out, '');
+    assert.equal(srv.received.length, 2);
+    const ev = srv.received.find((r) => r.url === '/event');
+    const us = srv.received.find((r) => r.url === '/usage');
+    assert.equal(ev.body.status, 'done');
+    assert.equal(us.body.agentId, 'docs-1#a4');
+    assert.equal(us.body.model, 'haiku');
+    assert.equal(us.body.input, 3);
+
+    // El registro debe pasar el validador real del servidor.
+    const { validateUsage } = await import('../../server/src/usageContract.js');
+    assert.equal(validateUsage(us.body).ok, true);
+  } finally {
+    await srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

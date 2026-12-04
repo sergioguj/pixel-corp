@@ -27,3 +27,6 @@ export const DEPARTMENT_THEME = {
 };
 
 export const HAIR_COLORS = [PALETTE.h, PALETTE.D, PALETTE.k, PALETTE.y];
+
+/** Tema de la sala de descanso: suelo en damero cálido, pared y rótulo. */
+export const LOUNGE_THEME = { label: 'DESCANSO', floorA: '#5e4b3c', floorB: '#67543f', wall: '#3b2c26', shirt: '#38b764' };

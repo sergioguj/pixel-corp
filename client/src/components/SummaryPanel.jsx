@@ -1,23 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useMemo } from 'react';
 import { summarize } from '../state/summary.js';
+import PanelWindow from './PanelWindow.jsx';
+import { useNow } from './useNow.js';
 
-const TICK_MS = 1000;
-
-/** Ventana de resumen. Refresca cada segundo para que "hace X s" avance. */
-export default function SummaryPanel({ agents, log }) {
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), TICK_MS);
-    return () => clearInterval(id);
-  }, []);
-
+/** Ventana de resumen. Su tick de 1 s está aquí para que "hace X s" avance sin tocar App. */
+function SummaryPanel({ agents, log }) {
+  const now = useNow(1000);
   const summary = useMemo(() => summarize(agents, log, now), [agents, log, now]);
 
   return (
-    <section className="summary" aria-label="Resumen">
-      <header className="summary-title">Resumen</header>
+    <PanelWindow title="Resumen" label="Resumen" className="summary">
       <p className="summary-headline">{summary.headline}</p>
+      <p className="summary-story">{summary.story}</p>
       {summary.departments.length > 0 && (
         <ul className="summary-depts">
           {summary.departments.map((d) => (
@@ -28,12 +22,17 @@ export default function SummaryPanel({ agents, log }) {
         </ul>
       )}
       {summary.highlights.length > 0 && (
-        <ul className="summary-highlights">
-          {summary.highlights.map((h, i) => (
-            <li key={i}>{h}</li>
-          ))}
-        </ul>
+        <section className="summary-recent">
+          <h3 className="summary-recent-title">Lo último</h3>
+          <ul className="summary-highlights">
+            {summary.highlights.map((h, i) => (
+              <li key={`${i}-${h}`}>{h}</li>
+            ))}
+          </ul>
+        </section>
       )}
-    </section>
+    </PanelWindow>
   );
 }
+
+export default memo(SummaryPanel);

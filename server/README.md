@@ -24,7 +24,7 @@ npm install
 npm run dev
 ```
 
-Abre `http://localhost:5173`. El botón de simulación de la cabecera reproduce un día de ejemplo con eventos locales, sin servidor ni tokens.
+Abre `http://localhost:5173`. El botón de simulación de la cabecera reproduce un día de ejemplo con eventos locales, sin servidor ni tokens. La pestaña «Uso» muestra los límites del plan (ver «Plan (límites de uso)»).
 
 ### Verificación
 
@@ -91,6 +91,46 @@ curl.exe -X POST http://localhost:3001/usage -H "Content-Type: application/json"
 **Hook**: `.claude/hooks/telemetry.js` envía los registros a `PIXEL_CORP_USAGE_URL` (opcional). Por defecto es la URL de `PIXEL_CORP_TELEMETRY_URL` con `/event` sustituido por `/usage` (`http://127.0.0.1:3001/usage`). `SubagentStop` lee `agent_transcript_path`; `Stop` lee `transcript_path` del PM, excluyendo las entradas de subagentes (que ya cuentan en su propio `SubagentStop`). El hook cuenta una vez cada `message.id` (gana la última entrada), genera un registro por modelo e ignora transcripts de más de 50 MB.
 
 El coste en USD no lo calcula el servidor: el cliente lo estima con `client/src/state/pricing.js`.
+
+## Plan (límites de uso)
+
+La pestaña «Uso» del panel muestra la ventana de 5 h y la semanal de la suscripción, con porcentaje y hora de reinicio, igual que `/usage` de Claude Code. Los datos llegan por `POST /plan` desde la statusline de Claude Code.
+
+### POST /plan
+
+```json
+{ "fiveHour": { "usedPercentage": 86, "resetsAt": 1767312000 }, "sevenDay": { "usedPercentage": 47, "resetsAt": 1767700000 }, "timestamp": 1767312000000 }
+```
+
+- `fiveHour` y `sevenDay`: objeto o `null`. Al menos uno debe ser no nulo.
+- `usedPercentage`: número finito >= 0.
+- `resetsAt`: número finito > 0, epoch en **segundos**.
+- `timestamp`: número finito en milisegundos. Si falta, el servidor usa la hora actual.
+- Las claves extra se descartan.
+
+Respuestas: `202 { "ok": true }` si el cuerpo es válido y `400 { "ok": false, "errors": [...] }` si no. El servidor guarda solo el último estado, en memoria. Un estado con `timestamp` anterior al guardado se ignora (también responde 202). Cada estado aceptado se difunde por `/ws` como `{ "type": "plan", "plan": {...} }`, y el `snapshot` inicial incluye `plan` (o `null`).
+
+Ejemplo de prueba manual:
+
+```powershell
+curl.exe -X POST http://localhost:3001/plan -H "Content-Type: application/json" -d "{\"fiveHour\":{\"usedPercentage\":86,\"resetsAt\":1767312000},\"sevenDay\":null,\"timestamp\":1767312000000}"
+```
+
+### Statusline
+
+`.claude/settings.json` define la clave `statusLine`, que ejecuta `.claude/hooks/statusline.js`. Al ejecutarse, imprime una línea corta (p. ej. `Opus · 5h 23% · 7d 41%`) y, si Claude Code envía `rate_limits`, hace `POST` del plan a `/plan` con timeout de 300 ms. Siempre sale con código 0 y no escribe en stderr, así que si el servidor no está en marcha Claude Code no se ve afectado.
+
+URL de destino, por orden de prioridad:
+
+1. `PIXEL_CORP_PLAN_URL`: URL completa de `/plan`.
+2. `PIXEL_CORP_TELEMETRY_URL` con `/event` sustituido por `/plan`.
+3. `http://127.0.0.1:3001/plan` (por defecto).
+
+Limitaciones:
+
+- Solo hay datos con suscripción (Pro, Max o Ultra) y tras la primera respuesta de una sesión.
+- Si una ventana ya ha reiniciado (`resetsAt` pasado), la pestaña muestra «Reiniciado, esperando datos» hasta recibir el siguiente estado.
+- El estado vive en memoria: se pierde al reiniciar el servidor.
 
 ## Consola de prompts
 

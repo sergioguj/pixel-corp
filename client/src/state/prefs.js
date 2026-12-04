@@ -71,7 +71,7 @@ export function writeConsoleOpen(on, storage = defaultStorage()) {
 }
 
 export const PANEL_TAB_KEY = 'pixelcorp.panel.tab';
-export const PANEL_TABS = ['office', 'tokens'];
+export const PANEL_TABS = ['office', 'tokens', 'plan'];
 
 /** Pestaña del panel lateral preferida (por defecto, la oficina). */
 export function readPanelTab(storage = defaultStorage()) {

@@ -6,7 +6,7 @@
  * eventos de CLAUDE.md y lo envía a POST /event. Sin dependencias.
  * Nunca bloquea: timeout corto, errores silenciados, siempre exit 0 y sin salida.
  */
-const http = require('node:http');
+const { post } = require('./http');
 const { AGENT_DEPARTMENTS, instanceId } = require('./shared');
 const { buildUsageRecords } = require('./usage');
 
@@ -71,31 +71,6 @@ function buildEvent(input, now = Date.now()) {
   }
 }
 
-function post(event, url = ENDPOINT) {
-  return new Promise((resolve) => {
-    try {
-      const body = JSON.stringify(event);
-      const req = http.request(
-        url,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
-          timeout: TIMEOUT_MS,
-        },
-        (res) => {
-          res.resume();
-          res.on('end', resolve);
-        },
-      );
-      req.on('timeout', () => req.destroy());
-      req.on('error', resolve);
-      req.end(body);
-    } catch {
-      resolve();
-    }
-  });
-}
-
 function readStdin() {
   return new Promise((resolve) => {
     let data = '';
@@ -120,8 +95,8 @@ async function main() {
     const event = buildEvent(input);
     const records = buildUsageRecords(input);
     await Promise.all([
-      event ? post(event) : null,
-      ...records.map((r) => post(r, USAGE_ENDPOINT)),
+      event ? post(ENDPOINT, event, TIMEOUT_MS) : null,
+      ...records.map((r) => post(USAGE_ENDPOINT, r, TIMEOUT_MS)),
     ]);
   } catch {
     // Silencio: la telemetría nunca debe afectar a Claude Code.

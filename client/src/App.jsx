@@ -8,9 +8,10 @@ import { enqueueMode, cancelLastMode, consumeModeEcho, resolveHello } from './st
 import { startRenderer } from './canvas/renderer.js';
 import { pickAgent } from './canvas/picking.js';
 import { WIDTH, HEIGHT } from './canvas/office.js';
-import { validateEvent, validateUsage } from './contract.js';
+import { validateEvent, validateUsage, validatePlan } from './contract.js';
 import { countStatuses } from './state/summary.js';
 import { isSprintDone } from './state/history.js';
+import { applyPlan, crossings } from './state/planStore.js';
 import {
   initialConsoleState,
   reduceConsole,
@@ -48,11 +49,13 @@ import ActivityLog from './components/ActivityLog.jsx';
 import Toasts from './components/Toasts.jsx';
 import PanelTabs from './components/PanelTabs.jsx';
 import TokensPanel from './components/TokensPanel.jsx';
+import PlanUsagePanel from './components/PlanUsagePanel.jsx';
 import { NamesContext } from './components/NamesContext.js';
 
 const MAX_LOG = 200;
 const MAX_TOASTS = 4;
 const PRUNE_EVERY_MS = 30_000;
+const PLAN_LABEL = { fiveHour: 'Sesión de 5 h', sevenDay: 'Semanal' };
 
 export default function App() {
   const [agents, setAgents] = useState(createState);
@@ -65,6 +68,13 @@ export default function App() {
   const [selectedId, setSelectedId] = useState(null);
   const [crt, setCrt] = useState(readCrtPref);
   const [toasts, setToasts] = useState([]);
+  const [plan, setPlan] = useState(null);
+  // Último plan aceptado: los avisos comparan contra él sin reconstruir manejadores.
+  const planRef = useRef(null);
+  // Avisos ya mostrados (`ventana|resetsAt|nivel`): una bajada y nueva subida en el mismo periodo no repite.
+  const notifiedRef = useRef(new Set());
+  // Plan real guardado al empezar una simulación; se restaura al terminarla.
+  const realPlanRef = useRef(null);
   const [consoleState, dispatchConsole] = useReducer(
     reduceConsole,
     undefined,
@@ -121,6 +131,26 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  // Valida y aplica un plan. Con `notify`, los cruces de 80 % / 100 % avisan con un toast.
+  const acceptPlan = useCallback((raw, notify) => {
+    const result = validatePlan(raw);
+    if (!result.ok) return;
+    const prev = planRef.current;
+    const next = applyPlan(prev, result.plan);
+    if (next === prev) return;
+    planRef.current = next;
+    setPlan(next);
+    if (!notify) return;
+    for (const c of crossings(prev, next)) {
+      const key = `${c.window}|${next[c.window]?.resetsAt}|${c.level}`;
+      if (notifiedRef.current.has(key)) continue;
+      notifiedRef.current.add(key);
+      const label = PLAN_LABEL[c.window];
+      if (c.level === 'over') pushToast('plan', 'Límite alcanzado', label);
+      else pushToast('plan', 'Plan al 80 %', label);
+    }
+  }, [pushToast]);
+
   const ingest = useCallback((event, source) => {
     const result = validateEvent(event);
     if (!result.ok) return;
@@ -147,7 +177,7 @@ export default function App() {
       connectWs({
         onEvent: (ev) => ingest(ev, 'ws'),
         // El snapshot del servidor es la verdad; con una simulación local en curso se fusiona.
-        onSnapshot: (list, usageList) => {
+        onSnapshot: (list, usageList, snapPlan) => {
           setAgents((prev) => (
             simulatingRef.current ? applyEvents(prev, list) : applySnapshot(prev, list)
           ));
@@ -156,11 +186,14 @@ export default function App() {
               ? usageList.reduce((acc, rec) => applyUsage(acc, rec), prev)
               : applyUsageSnapshot(prev, usageList)
           ));
+          // Un plan que llega en el snapshot no avisa: solo los cambios en vivo notifican.
+          if (snapPlan) acceptPlan(snapPlan, false);
         },
         onUsage: ingestUsage,
+        onPlan: (p) => acceptPlan(p, true),
         onStatus: setOnline,
       }),
-    [ingest, ingestUsage],
+    [ingest, ingestUsage, acceptPlan],
   );
 
   // Bucle de render del canvas (lee selección para resaltar al agente).
@@ -234,24 +267,35 @@ export default function App() {
 
   useEffect(() => () => cancelSimRef.current?.(), []);
 
+  // Al acabar la simulación vuelve el plan real (o ninguno): el del mock es inventado.
+  const restoreRealPlan = useCallback(() => {
+    planRef.current = realPlanRef.current;
+    setPlan(realPlanRef.current);
+  }, []);
+
   const toggleSimulation = useCallback(() => {
     if (simulating) {
       cancelSimRef.current?.();
       cancelSimRef.current = null;
       setSimulating(false);
+      restoreRealPlan();
       return;
     }
+    realPlanRef.current = planRef.current;
+    planRef.current = null;
     setSimulating(true);
     cancelSimRef.current = simulateDay({
       speed: 1,
       onEvent: (ev) => ingest(ev, 'mock'),
       onUsage: ingestUsage,
+      onPlan: (p) => acceptPlan(p, true),
       onEnd: () => {
         cancelSimRef.current = null;
         setSimulating(false);
+        restoreRealPlan();
       },
     });
-  }, [simulating, ingest, ingestUsage]);
+  }, [simulating, ingest, ingestUsage, acceptPlan, restoreRealPlan]);
 
   const toggleCrt = useCallback(() => setCrt((v) => !v), []);
   const selectAgent = useCallback((id) => setSelectedId(id), []);
@@ -484,6 +528,7 @@ export default function App() {
                   label: 'Tokens',
                   content: <TokensPanel summary={usageSummary} />,
                 },
+                { id: 'plan', label: 'Uso', content: <PlanUsagePanel plan={plan} /> },
               ]}
             />
           </aside>

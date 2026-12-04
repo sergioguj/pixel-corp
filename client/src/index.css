@@ -1015,6 +1015,41 @@ body { -webkit-font-smoothing: none; }
 .tokens-meta > span:first-child { flex: none; color: var(--text); }
 .tokens-note { margin: 12px 0 0; font-size: 11px; line-height: 1.5; color: var(--muted); font-style: italic; }
 
+/* Uso del plan: una barra pixel por ventana. Verde < 80 %, ámbar 80–99 %, rojo ≥ 100 %. */
+.plan-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.plan-row { display: flex; flex-direction: column; gap: 4px; --plan-color: var(--qa); }
+.plan-row.plan-warn { --plan-color: var(--accent); }
+.plan-row.plan-over { --plan-color: var(--red); }
+.plan-row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.plan-label { font-weight: bold; font-size: 11px; letter-spacing: 1px; text-transform: uppercase; }
+.plan-pct { font-weight: bold; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.plan-warn .plan-pct { color: var(--accent); }
+.plan-over .plan-pct { color: var(--red-text); }
+.plan-bar {
+  display: block;
+  height: 12px;
+  background: #0b0d18;
+  border: 2px solid #000;
+  overflow: hidden;
+}
+.plan-fill {
+  display: block;
+  height: 100%;
+  background-color: var(--plan-color);
+  background-image: repeating-linear-gradient(90deg, transparent 0 4px, rgba(0, 0, 0, 0.35) 4px 5px);
+  transition: width 0.6s steps(6);
+}
+.plan-reset, .plan-foot {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.plan-foot { margin-top: 2px; }
+.plan-row.is-missing .plan-label, .plan-row.is-missing .plan-pct { color: var(--muted); }
+.plan-empty { margin: 0; color: var(--muted); font-style: italic; }
+
 /* ---------- Responsive: en pantallas estrechas el panel baja bajo el canvas ---------- */
 @media (max-width: 860px) {
   :root { --bezel-chrome: 18px; }
@@ -1026,6 +1061,9 @@ body { -webkit-font-smoothing: none; }
   /* Sin scroll interno del panel, la barra de pestañas no debe quedar fija sobre el contenido. */
   .panel-tablist { position: static; margin: 0; padding: 0 0 8px; border-bottom: 2px solid #000; }
   .tokens-split { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .panel-tab { min-height: 36px; }
+  .plan-row-head { flex-wrap: wrap; }
+  .plan-bar { height: 14px; }
   .agents { max-height: 40vh; }
   .log { max-height: 50vh; }
   .topbar-tools { margin-left: 0; }

@@ -177,9 +177,20 @@ body { -webkit-font-smoothing: none; }
   position: relative;
   line-height: 0;
   box-shadow: 0 0 0 2px #000;
+  overflow: hidden;
+  touch-action: none;
 }
-/* Sin border ni filtros: el canvas conserva el escalado entero. */
-.office { display: block; image-rendering: pixelated; image-rendering: crisp-edges; cursor: default; }
+/* Sin border ni filtros: el canvas conserva el escalado entero. El zoom/paneo es un transform CSS (useCamera). */
+.office {
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  cursor: default;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.screen[data-pan="grab"] .office { cursor: grab; }
+.screen[data-pan="grabbing"] .office { cursor: grabbing !important; }
 
 .crt-overlay {
   position: absolute;
@@ -199,6 +210,39 @@ body { -webkit-font-smoothing: none; }
   inset: 0;
   background: radial-gradient(ellipse at center, transparent 62%, rgba(0, 0, 0, 0.6) 100%);
 }
+
+/* Controles de zoom en la esquina de la pantalla: fuera del canvas transformado, sobre el CRT. */
+.zoom-controls {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  line-height: 1;
+  font-size: 11px;
+  background: rgba(18, 20, 37, 0.85);
+  border: 2px solid #000;
+  box-shadow: 2px 2px 0 #000;
+}
+.zoom-btn {
+  font: inherit;
+  font-weight: bold;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--text);
+  background: #3a4166;
+  border: 2px solid var(--text);
+  box-shadow: 2px 2px 0 #000;
+  cursor: pointer;
+}
+.zoom-btn:hover:not(:disabled) { background: #4f74e0; }
+.zoom-btn:active:not(:disabled) { transform: translate(1px, 1px); box-shadow: 1px 1px 0 #000; }
+.zoom-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.zoom-level { min-width: 30px; text-align: center; font-weight: bold; color: var(--accent); }
 
 /* ---------- Panel lateral ---------- */
 .panel {
